@@ -268,12 +268,77 @@ async function _makeOpenAICompatRequest(
     }
 }
 
+/**
+ * Gemini SDK does NOT support role: 'system' inside history or as the new
+ * message. It only accepts ONE systemInstruction (set in config) and a
+ * user/model alternating history.
+ *
+ * Our preset manager produces a trailing `system` message for the `jailbreak`
+ * slot (Post-History Instructions). If we pass that to Gemini SDK naively,
+ * `chat.sendMessage({ message: lastMsg.content })` would send the jailbreak
+ * text as the new user message — completely wrong.
+ *
+ * Fix: extract ALL system messages from the array, merge their content into
+ * `systemInstruction`, and return only user/assistant messages for the chat.
+ *
+ * To preserve the "post-history" semantic as much as possible, system
+ * messages found AFTER any user/assistant message are appended at the END
+ * of systemInstruction (so the model still sees them last in the system
+ * block, before the chat).
+ */
+function normalizeMessagesForGemini(
+    messages: { role: string; content: string }[],
+    systemInstruction: string | undefined
+): { messages: { role: string; content: string }[]; systemInstruction: string | undefined } {
+    const leadingSystem: string[] = [];
+    const trailingSystem: string[] = [];
+    const conversation: { role: string; content: string }[] = [];
+    let sawConversation = false;
+
+    for (const m of messages) {
+        if (m.role === 'system') {
+            const content = (m.content || '').trim();
+            if (!content) continue;
+            if (sawConversation) {
+                trailingSystem.push(content);
+            } else {
+                leadingSystem.push(content);
+            }
+        } else {
+            sawConversation = true;
+            conversation.push(m);
+        }
+    }
+
+    // Build final system instruction:
+    //   [original systemInstruction]
+    //   + leading system messages
+    //   + trailing system messages (post-history instructions like jailbreak)
+    const parts: string[] = [];
+    if (systemInstruction && systemInstruction.trim()) parts.push(systemInstruction);
+    for (const s of leadingSystem) parts.push(s);
+    for (const s of trailingSystem) parts.push(s);
+    const finalSystemInstruction = parts.length > 0 ? parts.join('\n\n') : undefined;
+
+    return { messages: conversation, systemInstruction: finalSystemInstruction };
+}
+
 async function _makeGeminiRequest(
     settings: AppSettings,
     messages: { role: string; content: string }[],
     systemInstruction: string | undefined,
     jsonMode: boolean
 ): Promise<string> {
+    // Extract system messages → merge into systemInstruction
+    const normalized = normalizeMessagesForGemini(messages, systemInstruction);
+    const cleanMessages = normalized.messages;
+    const finalSystemInstruction = normalized.systemInstruction;
+
+    if (cleanMessages.length === 0) {
+        // Edge case: only system messages, no user/assistant — bail gracefully
+        return "[Peringatan: Tidak ada pesan user/assistant untuk dikirim ke Gemini.]";
+    }
+
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || process.env.API_KEY });
 
     const geminiConfig: any = {
@@ -286,16 +351,17 @@ async function _makeGeminiRequest(
         ]
     };
 
-    if (systemInstruction) geminiConfig.systemInstruction = systemInstruction;
+    if (finalSystemInstruction) geminiConfig.systemInstruction = finalSystemInstruction;
     if (jsonMode) geminiConfig.responseMimeType = "application/json";
 
     try {
         // Gemini SDK requires alternating roles — merge adjacent same-role messages
-        const rawHistory = messages.slice(0, -1);
+        const rawHistory = cleanMessages.slice(0, -1);
         const alternatingHistory: any[] = [];
 
         for (let i = 0; i < rawHistory.length; i++) {
             const currentMsg = rawHistory[i];
+            // Now only user/assistant remain, so mapping is straightforward
             const mappedRole = currentMsg.role === 'assistant' || currentMsg.role === 'model' ? 'model' : 'user';
 
             if (alternatingHistory.length > 0 && alternatingHistory[alternatingHistory.length - 1].role === mappedRole) {
@@ -314,7 +380,7 @@ async function _makeGeminiRequest(
             history: alternatingHistory
         });
 
-        const lastMsg = messages[messages.length - 1];
+        const lastMsg = cleanMessages[cleanMessages.length - 1];
         const response = await chat.sendMessage({
             message: lastMsg.content || "Lanjutkan"
         });
@@ -374,6 +440,17 @@ async function* _streamGemini(
     systemInstruction: string | undefined,
     signal?: AbortSignal
 ): AsyncGenerator<string> {
+    // Same fix as _makeGeminiRequest: peel off system messages and merge into
+    // systemInstruction. Otherwise the jailbreak (trailing system message)
+    // would be sent as the new user message via sendMessageStream.
+    const normalized = normalizeMessagesForGemini(messages, systemInstruction);
+    const cleanMessages = normalized.messages;
+    const finalSystemInstruction = normalized.systemInstruction;
+
+    if (cleanMessages.length === 0) {
+        return;
+    }
+
     const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY || process.env.API_KEY });
 
     const geminiConfig: any = {
@@ -385,10 +462,10 @@ async function* _streamGemini(
             { category: "HARM_CATEGORY_DANGEROUS_CONTENT", threshold: "BLOCK_NONE" },
         ]
     };
-    if (systemInstruction) geminiConfig.systemInstruction = systemInstruction;
+    if (finalSystemInstruction) geminiConfig.systemInstruction = finalSystemInstruction;
 
     // Merge adjacent same-role messages for Gemini SDK
-    const rawHistory = messages.slice(0, -1);
+    const rawHistory = cleanMessages.slice(0, -1);
     const alternatingHistory: any[] = [];
     for (let i = 0; i < rawHistory.length; i++) {
         const currentMsg = rawHistory[i];
@@ -409,7 +486,7 @@ async function* _streamGemini(
         history: alternatingHistory
     });
 
-    const lastMsg = messages[messages.length - 1];
+    const lastMsg = cleanMessages[cleanMessages.length - 1];
 
     try {
         const stream = await chat.sendMessageStream({
@@ -487,9 +564,14 @@ async function* _streamOpenAICompat(
         }
     }
 
+    // Don't send `Accept: text/event-stream` — it can trigger CORS preflight
+    // on some servers that don't whitelist it. The `stream: true` in the body
+    // is what tells the server to stream, not the Accept header. Use a
+    // permissive `*/*` so we also handle providers that ignore `stream: true`
+    // and return a regular JSON response.
     const headers: any = {
         'Content-Type': 'application/json',
-        'Accept': 'text/event-stream'
+        'Accept': '*/*'
     };
     if (finalApiKey) headers['Authorization'] = `Bearer ${finalApiKey}`;
 
@@ -510,8 +592,17 @@ async function* _streamOpenAICompat(
     }
 
     if (!response.ok) {
-        const err = await response.json().catch(() => ({}));
-        let errorMsg = err.error?.message || err.message || "";
+        // Some error responses are SSE-formatted, some are JSON — try both
+        let errorMsg = "";
+        try {
+            const txt = await response.text();
+            try {
+                const err = JSON.parse(txt);
+                errorMsg = err.error?.message || err.message || "";
+            } catch {
+                errorMsg = txt.slice(0, 500);
+            }
+        } catch {}
         if (!errorMsg) {
             if (response.status === 502) {
                 errorMsg = "Bad Gateway (502) - Server/Proxy tidak dapat merespons atau sedang down.";
@@ -522,6 +613,26 @@ async function* _streamOpenAICompat(
         throw new Error(`${providerName} Error: ${errorMsg}`);
     }
 
+    // Check content-type — some providers ignore `stream: true` and return
+    // a regular JSON response. In that case, parse it as JSON and yield the
+    // full content as a single chunk.
+    const contentType = response.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+        // Non-streaming JSON response despite stream:true
+        try {
+            const data = await response.json();
+            const message = data.choices?.[0]?.message;
+            let content = message?.content || "";
+            if (message?.reasoning_content) {
+                content = `<think>${message.reasoning_content}</think>\n${content}`;
+            }
+            if (content) yield content;
+        } catch (err) {
+            console.warn('Failed to parse JSON streaming fallback:', err);
+        }
+        return;
+    }
+
     // Parse SSE stream
     const reader = response.body?.getReader();
     if (!reader) throw new Error('Stream tidak tersedia di response ini.');
@@ -529,6 +640,7 @@ async function* _streamOpenAICompat(
     const decoder = new TextDecoder();
     let buffer = '';
     let openedThink = false;
+    let chunksYielded = 0;
 
     try {
         while (true) {
@@ -547,6 +659,7 @@ async function* _streamOpenAICompat(
                 for (const line of lines) {
                     if (!line.startsWith('data:')) continue;
                     const data = line.slice(5).trim();
+                    if (!data) continue;
                     if (data === '[DONE]') return;
                     try {
                         const json = JSON.parse(data);
@@ -554,20 +667,23 @@ async function* _streamOpenAICompat(
                         if (!delta) continue;
 
                         // Content delta
-                        if (delta.content) yield delta.content;
+                        if (delta.content) {
+                            yield delta.content;
+                            chunksYielded++;
+                        }
 
                         // Reasoning delta (various provider conventions)
                         const reasoning =
                             delta.reasoning ||
                             delta.reasoning_content ||
-                            delta.thinking ||
-                            (delta.content && delta.role === 'assistant' && json.choices?.[0]?.finish_reason == null && /think/i.test(json.model || '') ? null : null);
+                            delta.thinking;
                         if (reasoning) {
                             if (!openedThink) {
                                 yield `<think>`;
                                 openedThink = true;
                             }
                             yield reasoning;
+                            chunksYielded++;
                         }
                     } catch {
                         // ignore non-JSON lines (e.g. keepalive comments)
@@ -576,6 +692,24 @@ async function* _streamOpenAICompat(
             }
         }
         if (openedThink) yield `</think>\n`;
+
+        // Fallback: if we yielded nothing but the stream completed, the
+        // provider may have sent a final non-SSE chunk. Try to parse the
+        // remaining buffer as JSON.
+        if (chunksYielded === 0 && buffer.trim()) {
+            try {
+                const json = JSON.parse(buffer.trim());
+                const message = json.choices?.[0]?.message;
+                let content = message?.content || "";
+                if (message?.reasoning_content) {
+                    content = `<think>${message.reasoning_content}</think>\n${content}`;
+                }
+                if (content) yield content;
+            } catch {
+                // Last resort: yield the raw buffer
+                if (buffer.trim()) yield buffer.trim();
+            }
+        }
     } finally {
         try { reader.releaseLock(); } catch {}
     }

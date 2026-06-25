@@ -3,7 +3,55 @@
 > **Tanggal rilis:** 2026-06-26
 > **Kompatibel dengan:** GeminiRP v1.2 storage format (auto-migrates on load)
 
-## Ringkasan Eksekutif
+## Hotfix v1.3.1 (2026-06-26, sesaat setelah rilis)
+
+**Bug fatal:** Hampir seluruh pemanggilan model gagal karena 3 bug di pipeline request.
+
+### Bug #1 (Paling fatal) — Gemini SDK mengirim jailbreak sebagai pesan user
+
+Setelah preset manager meng-assemble prompt, array `messages` berakhir dengan:
+```
+[user: "hi", assistant: "hello", user: "bagaimana kabarmu?", system: "<jailbreak text>"]
+```
+
+Lalu di `_makeGeminiRequest` / `_streamGemini`:
+```ts
+const lastMsg = messages[messages.length - 1];  // = system jailbreak!
+await chat.sendMessage({ message: lastMsg.content });  // kirim jailbreak sbg user msg
+```
+
+**Akibatnya:** Pesan asli user ("bagaimana kabarmu?") masuk ke history, dan teks jailbreak dikirim sebagai "pesan baru" ke Gemini SDK. Model bingung → return kosong / error.
+
+**Fix:** Tambah helper `normalizeMessagesForGemini()` yang mengekstrak SEMUA system messages dari array, menggabungkan kontennya ke `systemInstruction` (leading system → depan, trailing system seperti jailbreak → belakang systemInstruction), lalu mengembalikan hanya messages user/assistant. Helper ini dipanggil di awal `_makeGeminiRequest` dan `_streamGemini`. Untuk path OpenAI-compat tidak diubah (mereka support system message di mana saja — itu pattern "post-history instructions" standar).
+
+### Bug #2 — Header `Accept: text/event-stream` trigger CORS preflight
+
+Beberapa provider tidak whitelist header ini → preflight OPTIONS gagal → request diblokir browser.
+
+**Fix:** Ganti ke `Accept: */*` di `_streamOpenAICompat`. Header `stream: true` di body tetap menjadi sinyal server untuk streaming.
+
+### Bug #3 — Streaming SSE parser tidak handle response JSON
+
+Beberapa provider ignore `stream: true` dan return JSON biasa. Parser SSE lama mencari `data:` lines, tidak menemukan apa pun → return kosong → user lihat error.
+
+**Fix:**
+1. Cek `Content-Type` response. Kalau `application/json`, parse sebagai JSON dan yield content sebagai single chunk.
+2. Kalau SSE stream selesai tapi 0 chunk yielded, coba parse sisa buffer sebagai JSON (fallback).
+3. Error response sekarang dicoba parse sebagai text dulu, lalu JSON, supaya pesan error lebih informatif (sebelumnya `await response.json()` langsung, kalau server kirim text/plain error, throw tanpa pesan).
+
+### Verifikasi
+
+Logic fix di-test terpisah dengan 4 skenario:
+- jailbreak di akhir → dipindah ke systemInstruction, last message = user ✓
+- tanpa jailbreak → tetap normal ✓
+- multi system messages → semua dipindah dengan urutan benar ✓
+- only system (edge case) → safe return ✓
+
+Build `tsc --noEmit` ✅ clean, `vite build` ✅ sukses.
+
+---
+
+## Ringkasan Eksekutif (v1.3)
 
 Update v1.3 membawa empat peningkatan besar dan sejumlah bonus polish:
 
