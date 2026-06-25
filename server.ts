@@ -270,7 +270,13 @@ async function startServer() {
   // Vite dev middleware
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { 
+        middlewareMode: true,
+        allowedHosts: true,
+        hmr: {
+          host: '0.0.0.0',
+        },
+      },
       appType: "spa",
     });
     app.use(vite.middlewares);
