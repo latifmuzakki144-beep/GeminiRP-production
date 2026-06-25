@@ -1,30 +1,70 @@
 
 import React, { useState, useEffect, useRef } from 'react';
-import { LorebookEntry, AppSettings } from '../types';
+import {
+  LorebookEntry,
+  AppSettings,
+  LorePosition,
+  LoreSelectLogic,
+} from '../types';
 import { parseLorebook } from '../utils/parsers';
 import { translateLorebookKeys } from '../services/geminiService';
+import {
+  BookOpen,
+  Plus,
+  Trash2,
+  Download,
+  Upload,
+  Languages,
+  Sparkles,
+  ChevronUp,
+  ChevronDown,
+  Settings as SettingsIcon,
+} from 'lucide-react';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
   lorebook: LorebookEntry[];
   onSave: (newLorebook: LorebookEntry[]) => void;
-  settings: AppSettings; // Added settings prop for API access
+  settings: AppSettings;
 }
+
+const POSITION_LABELS: Record<LorePosition, string> = {
+  [LorePosition.BEFORE_CHAR]: 'Sebelum Karakter (↑Char)',
+  [LorePosition.AFTER_CHAR]: 'Sesudah Karakter (↓Char)',
+  [LorePosition.AT_DEPTH]: 'Pada Kedalaman (@D)',
+};
+
+const LOGIC_LABELS: Record<LoreSelectLogic, string> = {
+  [LoreSelectLogic.AND_ANY]: 'AND ANY (utama DAN salah satu sekunder)',
+  [LoreSelectLogic.NOT_ALL]: 'NOT ALL (utama DAN BUKAN semua sekunder)',
+  [LoreSelectLogic.NOT_ANY]: 'NOT ANY (utama DAN BUKAN salah satu sekunder)',
+  [LoreSelectLogic.AND_ALL]: 'AND ALL (utama DAN semua sekunder)',
+};
 
 const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, settings }) => {
   const [entries, setEntries] = useState<LorebookEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [isTranslating, setIsTranslating] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (isOpen) {
-        // Clone to avoid direct mutation until saved
-        setEntries(lorebook ? JSON.parse(JSON.stringify(lorebook)) : []);
-        if (lorebook && lorebook.length > 0 && !selectedId) {
-            setSelectedId(lorebook[0].id);
-        }
+        // Clone + migrate to new schema
+        const cloned: LorebookEntry[] = (lorebook ? JSON.parse(JSON.stringify(lorebook)) : []).map(e => ({
+          ...e,
+          order: e.order ?? 100,
+          position: e.position ?? LorePosition.BEFORE_CHAR,
+          depth: e.depth ?? 4,
+          selectiveLogic: e.selectiveLogic ?? LoreSelectLogic.AND_ANY,
+          probability: e.probability ?? 100,
+          role: e.role || 'system',
+          caseSensitive: e.caseSensitive ?? false,
+          matchWholeWords: e.matchWholeWords ?? false,
+        }));
+        setEntries(cloned);
+        if (cloned.length > 0 && !selectedId) setSelectedId(cloned[0].id);
     }
   }, [isOpen, lorebook]);
 
@@ -36,9 +76,14 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
           keys: ['new keyword'],
           entry: '',
           enabled: true,
-          priority: 10,        // P2: default priority (SillyTavern-aligned)
-          tokenBudget: 0,      // P2: 0 = unlimited
-          disable: false,
+          order: 100,
+          position: LorePosition.BEFORE_CHAR,
+          depth: 4,
+          selectiveLogic: LoreSelectLogic.AND_ANY,
+          probability: 100,
+          role: 'system',
+          caseSensitive: false,
+          matchWholeWords: false,
       };
       setEntries([...entries, newEntry]);
       setSelectedId(newEntry.id);
@@ -50,6 +95,16 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
       if (selectedId === id) {
           setSelectedId(newEntries.length > 0 ? newEntries[0].id : null);
       }
+  };
+
+  const handleMove = (id: string, direction: 'up' | 'down') => {
+    const idx = entries.findIndex(e => e.id === id);
+    if (idx === -1) return;
+    const swapWith = direction === 'up' ? idx - 1 : idx + 1;
+    if (swapWith < 0 || swapWith >= entries.length) return;
+    const next = [...entries];
+    [next[idx], next[swapWith]] = [next[swapWith], next[idx]];
+    setEntries(next);
   };
 
   const handleUpdate = (id: string, field: keyof LorebookEntry, value: any) => {
@@ -75,7 +130,7 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
 
           if (importedEntries.length > 0) {
               const wantsTranslate = confirm(`Berhasil mengimpor ${importedEntries.length} entri!\n\nApakah Anda ingin AI otomatis menerjemahkan kata kunci (keywords) ke Bahasa Indonesia agar lebih mudah terdeteksi saat chat? (Disarankan jika lorebook berbahasa Inggris)`);
-              
+
               let finalEntries = importedEntries;
               if (wantsTranslate) {
                   setIsTranslating(true);
@@ -89,10 +144,8 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
                   }
               }
 
-              // Append imported entries to existing ones
               const newEntries = [...entries, ...finalEntries];
               setEntries(newEntries);
-              // Select the first new entry
               setSelectedId(finalEntries[0].id);
           } else {
               alert('File valid, tetapi tidak ditemukan entri lorebook.');
@@ -141,17 +194,20 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 animate-fade-in">
-      <div className="bg-gray-850 border border-gray-750 w-full max-w-4xl h-[80vh] rounded-xl shadow-2xl flex flex-col overflow-hidden">
-        
+      <div className="bg-gray-950 border border-gray-800 w-full max-w-5xl h-[85vh] rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+
         {/* Header */}
-        <div className="flex justify-between items-center p-4 border-b border-gray-750 bg-gray-900">
-          <h2 className="text-xl font-bold text-white flex items-center gap-2">
-              <i className="fas fa-book text-primary-500"></i> 
+        <div className="flex justify-between items-center p-5 border-b border-gray-800 bg-gray-900/50">
+          <h2 className="text-xl font-bold text-white flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-lg bg-violet-500/20 flex items-center justify-center">
+                <BookOpen size={16} className="text-violet-400" />
+              </div>
               Lorebook Editor
+              <span className="text-xs text-gray-500 font-normal">({entries.length} entri)</span>
           </h2>
           <div className="flex gap-2">
-              <button onClick={onClose} className="px-4 py-2 text-gray-400 hover:text-white transition">Batal</button>
-              <button onClick={handleSaveAndClose} className="px-6 py-2 bg-primary-600 hover:bg-primary-500 text-white rounded-lg font-bold shadow-lg shadow-primary-500/20">
+              <button onClick={onClose} className="px-4 py-2 text-gray-400 hover:text-white transition rounded-lg hover:bg-gray-800">Batal</button>
+              <button onClick={handleSaveAndClose} className="px-6 py-2 bg-violet-600 hover:bg-violet-500 text-white rounded-lg font-bold shadow-lg shadow-violet-500/20 transition">
                 Simpan
               </button>
           </div>
@@ -159,31 +215,31 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
 
         {/* Content */}
         <div className="flex-1 flex overflow-hidden">
-            
+
             {/* Sidebar List */}
-            <div className="w-1/3 border-r border-gray-750 bg-gray-900/50 flex flex-col">
-                <div className="p-3 border-b border-gray-750 flex gap-2">
-                    <button onClick={handleAddNew} className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg flex items-center justify-center gap-2 text-sm transition border border-gray-700">
-                        <i className="fas fa-plus"></i> Baru
+            <div className="w-1/3 border-r border-gray-800 bg-gray-900/30 flex flex-col">
+                <div className="p-3 border-b border-gray-800 flex gap-2">
+                    <button onClick={handleAddNew} className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg flex items-center justify-center gap-1.5 text-sm transition border border-gray-700">
+                        <Plus size={14} /> Baru
                     </button>
-                    <button onClick={() => fileInputRef.current?.click()} className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg flex items-center justify-center gap-2 text-sm transition border border-gray-700" title="Impor JSON">
-                        <i className="fas fa-file-import"></i> Impor
+                    <button onClick={() => fileInputRef.current?.click()} className="flex-1 py-2 bg-gray-800 hover:bg-gray-700 text-white rounded-lg flex items-center justify-center gap-1.5 text-sm transition border border-gray-700" title="Impor JSON">
+                        <Upload size={14} /> Impor
                     </button>
                     <input type="file" ref={fileInputRef} onChange={handleImport} accept=".json,application/json,text/plain,*/*" className="hidden" />
                 </div>
-                
+
                 {/* Tools Section */}
-                <div className="p-3 border-b border-gray-750 space-y-2">
-                    <button 
-                        onClick={handleAutoTranslate} 
+                <div className="p-3 border-b border-gray-800 space-y-2">
+                    <button
+                        onClick={handleAutoTranslate}
                         disabled={isTranslating}
-                        className="w-full py-2 bg-gradient-to-r from-blue-600 to-primary-600 hover:from-blue-500 hover:to-primary-500 text-white rounded-lg flex items-center justify-center gap-2 text-xs font-bold transition shadow-lg"
+                        className="w-full py-2 bg-gradient-to-r from-blue-600 to-violet-600 hover:from-blue-500 hover:to-violet-500 text-white rounded-lg flex items-center justify-center gap-2 text-xs font-bold transition shadow-lg disabled:opacity-50"
                     >
-                         {isTranslating ? <i className="fas fa-spinner animate-spin"></i> : <i className="fas fa-language"></i>}
+                         {isTranslating ? <Sparkles size={12} className="animate-spin" /> : <Languages size={12} />}
                          Terjemahkan Keys ke Indo
                     </button>
                     <button onClick={handleExport} className="w-full py-2 bg-gray-800 hover:bg-gray-700 text-gray-300 hover:text-white rounded-lg flex items-center justify-center gap-2 text-xs transition border border-gray-700">
-                         <i className="fas fa-download"></i> Ekspor Semua
+                         <Download size={12} /> Ekspor Semua
                     </button>
                 </div>
 
@@ -195,19 +251,13 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
                         <button
                             key={e.id}
                             onClick={() => setSelectedId(e.id)}
-                            className={`w-full text-left p-3 rounded-lg text-sm transition flex justify-between items-center group ${selectedId === e.id ? 'bg-primary-600/20 text-white border border-primary-500/50' : 'text-gray-400 hover:bg-gray-800'} ${e.disable ? 'opacity-50' : ''}`}
+                            className={`w-full text-left p-2.5 rounded-lg text-sm transition flex justify-between items-center group ${selectedId === e.id ? 'bg-violet-600/20 text-white border border-violet-500/50' : 'text-gray-400 hover:bg-gray-800 border border-transparent'}`}
                         >
-                            <span className="truncate font-mono flex-1">{e.keys[0] || 'Untitled'}</span>
-                            <span className="flex items-center gap-1.5 ml-2 shrink-0">
-                                {/* P2: priority badge */}
-                                <span
-                                    className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-gray-700 text-gray-300"
-                                    title={`Priority: ${e.priority ?? 10}`}
-                                >
-                                    P{e.priority ?? 10}
-                                </span>
-                                <span className={`w-2 h-2 rounded-full ${e.disable ? 'bg-red-500' : e.enabled ? 'bg-green-500' : 'bg-gray-600'}`}></span>
-                            </span>
+                            <span className="truncate font-mono text-xs">{e.keys[0] || 'Untitled'}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[9px] text-gray-500 uppercase">{e.position === LorePosition.AT_DEPTH ? `@${e.depth ?? 4}` : e.position === LorePosition.AFTER_CHAR ? '↓' : '↑'}</span>
+                              <span className={`w-1.5 h-1.5 rounded-full ${e.enabled ? 'bg-green-500' : 'bg-gray-600'}`}></span>
+                            </div>
                         </button>
                     ))}
                 </div>
@@ -216,116 +266,214 @@ const LorebookModal: React.FC<Props> = ({ isOpen, onClose, lorebook, onSave, set
             {/* Editor Area */}
             <div className="w-2/3 bg-gray-950 p-6 overflow-y-auto custom-scrollbar">
                 {selectedEntry ? (
-                    <div className="space-y-6 animate-fade-in">
-                        <div className="flex justify-between items-start">
-                             <div className="flex gap-4">
-                                 <label className="flex items-center gap-2 cursor-pointer select-none">
-                                     <div className={`w-10 h-6 rounded-full p-1 transition-colors duration-300 ${selectedEntry.enabled ? 'bg-green-600' : 'bg-gray-700'}`} onClick={() => handleUpdate(selectedEntry.id, 'enabled', !selectedEntry.enabled)}>
+                    <div className="space-y-5 animate-fade-in">
+                        <div className="flex justify-between items-start gap-3">
+                             <div className="flex flex-wrap gap-3">
+                                 <label className="flex items-center gap-2 cursor-pointer select-none" title="Aktif/Nonaktif">
+                                     <div className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-300 ${selectedEntry.enabled ? 'bg-green-600' : 'bg-gray-700'}`} onClick={() => handleUpdate(selectedEntry.id, 'enabled', !selectedEntry.enabled)}>
                                          <div className={`w-4 h-4 bg-white rounded-full shadow-md transform transition-transform duration-300 ${selectedEntry.enabled ? 'translate-x-4' : 'translate-x-0'}`}></div>
                                      </div>
-                                     <span className="text-sm text-gray-300 font-bold">{selectedEntry.enabled ? 'Aktif' : 'Nonaktif'}</span>
+                                     <span className="text-xs text-gray-300 font-bold">{selectedEntry.enabled ? 'Aktif' : 'Nonaktif'}</span>
                                  </label>
                                  <label className="flex items-center gap-2 cursor-pointer select-none" title="Jika aktif, lore ini akan selalu disuntikkan ke AI tanpa perlu memicu kata kunci.">
-                                     <div className={`w-10 h-6 rounded-full p-1 transition-colors duration-300 ${selectedEntry.alwaysOn ? 'bg-blue-600' : 'bg-gray-700'}`} onClick={() => handleUpdate(selectedEntry.id, 'alwaysOn', !selectedEntry.alwaysOn)}>
+                                     <div className={`w-9 h-5 rounded-full p-0.5 transition-colors duration-300 ${selectedEntry.alwaysOn ? 'bg-blue-600' : 'bg-gray-700'}`} onClick={() => handleUpdate(selectedEntry.id, 'alwaysOn', !selectedEntry.alwaysOn)}>
                                          <div className={`w-4 h-4 bg-white rounded-full shadow-md transform transition-transform duration-300 ${selectedEntry.alwaysOn ? 'translate-x-4' : 'translate-x-0'}`}></div>
                                      </div>
-                                     <span className="text-sm text-gray-300 font-bold">{selectedEntry.alwaysOn ? 'Selalu Disuntikkan (Always On)' : 'Gunakan Kata Kunci'}</span>
+                                     <span className="text-xs text-gray-300 font-bold">{selectedEntry.alwaysOn ? 'Selalu Disuntikkan' : 'Dengan Kata Kunci'}</span>
                                  </label>
                              </div>
-                             <button onClick={() => handleDelete(selectedEntry.id)} className="text-red-400 hover:text-red-300 text-sm flex items-center gap-1 hover:bg-red-900/20 px-3 py-1 rounded transition">
-                                 <i className="fas fa-trash"></i> Hapus
-                             </button>
+                             <div className="flex items-center gap-1">
+                                <button onClick={() => handleMove(selectedEntry.id, 'up')} className="p-1.5 text-gray-500 hover:text-white hover:bg-gray-800 rounded transition" title="Naik">
+                                  <ChevronUp size={14} />
+                                </button>
+                                <button onClick={() => handleMove(selectedEntry.id, 'down')} className="p-1.5 text-gray-500 hover:text-white hover:bg-gray-800 rounded transition" title="Turun">
+                                  <ChevronDown size={14} />
+                                </button>
+                                <button onClick={() => handleDelete(selectedEntry.id)} className="p-1.5 text-red-400 hover:text-red-300 hover:bg-red-900/20 rounded transition" title="Hapus">
+                                    <Trash2 size={14} />
+                                </button>
+                             </div>
                         </div>
 
                         {!selectedEntry.alwaysOn && (
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <div className="space-y-2">
-                                    <label className="block text-sm font-bold text-gray-300">
+                                    <label className="block text-xs font-bold text-gray-300 uppercase tracking-wide">
                                         Kata Kunci Utama
-                                        <span className="block text-xs font-normal text-gray-500 mt-1">Pisahkan dengan koma. (Misal: Kingdom, Sword)</span>
+                                        <span className="block text-[10px] font-normal text-gray-500 mt-0.5 normal-case">Pisahkan dengan koma. Regex: /pola/i</span>
                                     </label>
-                                    <input 
-                                        type="text" 
-                                        value={selectedEntry.keys.join(', ')} 
+                                    <input
+                                        type="text"
+                                        value={selectedEntry.keys.join(', ')}
                                         onChange={(e) => handleUpdate(selectedEntry.id, 'keys', e.target.value)}
-                                        className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-primary-500 outline-none font-mono text-sm"
+                                        className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2.5 text-white focus:ring-2 focus:ring-violet-500/30 focus:border-violet-500 outline-none font-mono text-xs"
                                         placeholder="contoh: kingdom, sword"
                                     />
                                 </div>
                                 <div className="space-y-2">
-                                    <label className="block text-sm font-bold text-gray-300">
-                                        Sinonim / Terjemahan
-                                        <span className="block text-xs font-normal text-gray-500 mt-1">Pisahkan dengan koma. (Misal: Kerajaan, Pedang)</span>
+                                    <label className="block text-xs font-bold text-gray-300 uppercase tracking-wide">
+                                        Kata Kunci Sekunder
+                                        <span className="block text-[10px] font-normal text-gray-500 mt-0.5 normal-case">Dikombinasikan via Logic di bawah</span>
                                     </label>
-                                    <input 
-                                        type="text" 
-                                        value={(selectedEntry.secondaryKeys || []).join(', ')} 
+                                    <input
+                                        type="text"
+                                        value={(selectedEntry.secondaryKeys || []).join(', ')}
                                         onChange={(e) => handleUpdate(selectedEntry.id, 'secondaryKeys', e.target.value)}
-                                        className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-primary-500 outline-none font-mono text-sm"
+                                        className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2.5 text-white focus:ring-2 focus:ring-violet-500/30 focus:border-violet-500 outline-none font-mono text-xs"
                                         placeholder="contoh: kerajaan, pedang"
                                     />
                                 </div>
                             </div>
                         )}
 
+                        {/* Selective Logic — only show if secondary keys exist */}
+                        {!selectedEntry.alwaysOn && (selectedEntry.secondaryKeys || []).filter(k => k.trim()).length > 0 && (
+                          <div className="space-y-2">
+                              <label className="block text-xs font-bold text-gray-300 uppercase tracking-wide">
+                                  Logika Selektif
+                              </label>
+                              <select
+                                  value={selectedEntry.selectiveLogic ?? LoreSelectLogic.AND_ANY}
+                                  onChange={(e) => handleUpdate(selectedEntry.id, 'selectiveLogic', parseInt(e.target.value))}
+                                  className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2.5 text-white focus:ring-2 focus:ring-violet-500/30 focus:border-violet-500 outline-none text-xs"
+                              >
+                                  {Object.entries(LOGIC_LABELS).map(([val, label]) => (
+                                    <option key={val} value={val}>{label}</option>
+                                  ))}
+                              </select>
+                          </div>
+                        )}
+
                         <div className="space-y-2">
-                            <label className="block text-sm font-bold text-gray-300">
+                            <label className="block text-xs font-bold text-gray-300 uppercase tracking-wide">
                                 Konten / Fakta
-                                <span className="block text-xs font-normal text-gray-500 mt-1">Informasi yang akan diingat AI. Gunakan <code>{`{{char}}`}</code> dan <code>{`{{user}}`}</code> jika perlu.</span>
+                                <span className="block text-[10px] font-normal text-gray-500 mt-0.5 normal-case">Informasi yang akan diingat AI. Macros: <code className="text-violet-400">{`{{char}}`}</code>, <code className="text-violet-400">{`{{user}}`}</code>, <code className="text-violet-400">{`{{random:a,b}}`}</code>, <code className="text-violet-400">{`{{roll 1d6}}`}</code></span>
                             </label>
                             <textarea
                                 value={selectedEntry.entry}
                                 onChange={(e) => handleUpdate(selectedEntry.id, 'entry', e.target.value)}
-                                rows={10}
-                                className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-primary-500 outline-none text-sm leading-relaxed"
+                                rows={8}
+                                className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-violet-500/30 focus:border-violet-500 outline-none text-sm leading-relaxed custom-scrollbar"
                                 placeholder="Tuliskan detail dunia, sejarah, atau fakta karakter di sini..."
                             />
                         </div>
 
-                        {/* P2: Priority + Token Budget + Disable */}
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pt-2 border-t border-gray-800">
-                            <div className="space-y-2">
-                                <label className="block text-sm font-bold text-gray-300">
-                                    Prioritas
-                                    <span className="block text-xs font-normal text-gray-500 mt-1">Angka lebih tinggi = disuntikkan lebih dulu saat banyak entri cocok. Default 10.</span>
-                                </label>
-                                <input
+                        {/* Advanced toggle */}
+                        <button
+                          onClick={() => setShowAdvanced(!showAdvanced)}
+                          className="flex items-center gap-2 text-xs text-gray-400 hover:text-white transition"
+                        >
+                          <SettingsIcon size={12} />
+                          {showAdvanced ? 'Sembunyikan' : 'Tampilkan'} pengaturan lanjutan
+                          <ChevronDown size={12} className={`transition-transform ${showAdvanced ? 'rotate-180' : ''}`} />
+                        </button>
+
+                        {showAdvanced && (
+                          <div className="space-y-4 p-4 bg-gray-900/50 rounded-xl border border-gray-800 animate-fade-in">
+                            {/* Position */}
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div className="space-y-2">
+                                <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wide">Posisi Injeksi</label>
+                                <select
+                                    value={selectedEntry.position ?? LorePosition.BEFORE_CHAR}
+                                    onChange={(e) => handleUpdate(selectedEntry.id, 'position', parseInt(e.target.value))}
+                                    className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-white focus:ring-2 focus:ring-violet-500/30 outline-none text-xs"
+                                >
+                                    {Object.entries(POSITION_LABELS).map(([val, label]) => (
+                                      <option key={val} value={val}>{label}</option>
+                                    ))}
+                                </select>
+                              </div>
+
+                              {/* Depth — only show when position = AT_DEPTH */}
+                              {selectedEntry.position === LorePosition.AT_DEPTH && (
+                                <div className="space-y-2">
+                                  <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wide">
+                                    Kedalaman (pesan dari akhir)
+                                  </label>
+                                  <input
                                     type="number"
                                     min={0}
-                                    max={1000}
-                                    value={selectedEntry.priority ?? 10}
-                                    onChange={(e) => handleUpdate(selectedEntry.id, 'priority', parseInt(e.target.value || '10', 10))}
-                                    className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-primary-500 outline-none text-sm"
-                                />
+                                    max={50}
+                                    value={selectedEntry.depth ?? 4}
+                                    onChange={(e) => handleUpdate(selectedEntry.id, 'depth', parseInt(e.target.value) || 0)}
+                                    className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-white focus:ring-2 focus:ring-violet-500/30 outline-none text-xs"
+                                  />
+                                </div>
+                              )}
                             </div>
-                            <div className="space-y-2">
-                                <label className="block text-sm font-bold text-gray-300">
-                                    Token Budget
-                                    <span className="block text-xs font-normal text-gray-500 mt-1">Maks token untuk entri ini. 0 = tanpa batas. Entri di-truncate jika melebihi.</span>
+
+                            {/* Order + Probability */}
+                            <div className="grid grid-cols-2 gap-4">
+                              <div className="space-y-2">
+                                <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wide" title="Prioritas urutan. Lebih tinggi = disuntikkan lebih dulu / lebih jauh dari chat.">
+                                  Order (prioritas)
                                 </label>
                                 <input
-                                    type="number"
-                                    min={0}
-                                    step={50}
-                                    value={selectedEntry.tokenBudget ?? 0}
-                                    onChange={(e) => handleUpdate(selectedEntry.id, 'tokenBudget', parseInt(e.target.value || '0', 10))}
-                                    className="w-full bg-gray-900 border border-gray-700 rounded-lg p-3 text-white focus:ring-2 focus:ring-primary-500 outline-none text-sm"
+                                  type="number"
+                                  value={selectedEntry.order ?? 100}
+                                  onChange={(e) => handleUpdate(selectedEntry.id, 'order', parseInt(e.target.value) || 0)}
+                                  className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-white focus:ring-2 focus:ring-violet-500/30 outline-none text-xs"
                                 />
-                            </div>
-                            <div className="space-y-2 flex flex-col justify-end">
-                                <label className="flex items-center gap-2 cursor-pointer select-none" title="Jika aktif, entri ini tidak akan pernah disuntikkan meskipun kata kunci cocok. Berguna untuk pause sementara tanpa hapus.">
-                                    <div className={`w-10 h-6 rounded-full p-1 transition-colors duration-300 ${selectedEntry.disable ? 'bg-red-600' : 'bg-gray-700'}`} onClick={() => handleUpdate(selectedEntry.id, 'disable', !selectedEntry.disable)}>
-                                        <div className={`w-4 h-4 bg-white rounded-full shadow-md transform transition-transform duration-300 ${selectedEntry.disable ? 'translate-x-4' : 'translate-x-0'}`}></div>
-                                    </div>
-                                    <span className="text-sm text-gray-300 font-bold">{selectedEntry.disable ? 'Hard-Disabled' : 'Aktif (default)'}</span>
+                              </div>
+                              <div className="space-y-2">
+                                <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wide">
+                                  Probabilitas (%)
                                 </label>
-                                <p className="text-xs text-gray-500">Hard-disable mengabaikan entri sepenuhnya, bahkan jika Always On aktif.</p>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={100}
+                                  value={selectedEntry.probability ?? 100}
+                                  onChange={(e) => handleUpdate(selectedEntry.id, 'probability', parseInt(e.target.value) || 0)}
+                                  className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-white focus:ring-2 focus:ring-violet-500/30 outline-none text-xs"
+                                />
+                              </div>
                             </div>
-                        </div>
+
+                            {/* Role (for AT_DEPTH) */}
+                            {selectedEntry.position === LorePosition.AT_DEPTH && (
+                              <div className="space-y-2">
+                                <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wide">Role (untuk injeksi @D)</label>
+                                <select
+                                    value={selectedEntry.role || 'system'}
+                                    onChange={(e) => handleUpdate(selectedEntry.id, 'role', e.target.value)}
+                                    className="w-full bg-gray-900 border border-gray-700 rounded-lg p-2 text-white focus:ring-2 focus:ring-violet-500/30 outline-none text-xs"
+                                >
+                                    <option value="system">System</option>
+                                    <option value="user">User</option>
+                                    <option value="assistant">Assistant</option>
+                                </select>
+                              </div>
+                            )}
+
+                            {/* Toggles */}
+                            <div className="flex flex-wrap gap-4 pt-1">
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedEntry.caseSensitive ?? false}
+                                  onChange={(e) => handleUpdate(selectedEntry.id, 'caseSensitive', e.target.checked)}
+                                  className="rounded"
+                                />
+                                <span className="text-xs text-gray-300">Case sensitive</span>
+                              </label>
+                              <label className="flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedEntry.matchWholeWords ?? false}
+                                  onChange={(e) => handleUpdate(selectedEntry.id, 'matchWholeWords', e.target.checked)}
+                                  className="rounded"
+                                />
+                                <span className="text-xs text-gray-300">Cocok kata utuh</span>
+                              </label>
+                            </div>
+                          </div>
+                        )}
                     </div>
                 ) : (
                     <div className="h-full flex flex-col items-center justify-center text-gray-600">
-                        <i className="fas fa-book-open text-5xl mb-4 opacity-30"></i>
+                        <BookOpen size={48} className="mb-4 opacity-30" />
                         <p>Pilih atau buat entry baru untuk mulai mengedit.</p>
                     </div>
                 )}

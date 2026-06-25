@@ -1,276 +1,476 @@
 import {
-    AppSettings,
-    BUILTIN_PRESETS,
-    DEFAULT_INSTRUCT_FORMAT,
-    InstructFormat,
-    PromptEntry,
-    PromptMarker,
-    PromptPreset,
-} from "../types";
+  AppSettings,
+  PromptEntry,
+  PromptOrderEntry,
+  PromptOrderList,
+  InjectionPosition,
+  Character,
+  Message,
+  DEFAULT_PROMPT_ENTRIES,
+  DEFAULT_PROMPT_ORDER,
+} from '../types';
+import { substituteParams } from './promptUtils';
+import { scanLorebook, LoreScanResult } from './loreUtils';
+
+// ============================================================================
+// PRESET MANAGER — SillyTavern-inspired
+// ============================================================================
+// Responsibilities:
+//   1. Resolve `prompt_order` for a given character (fall back to global).
+//   2. Build the ordered list of active prompts (markers + content prompts).
+//   3. Substitute macros in content prompts.
+//   4. Place lorebook results into the correct marker slots.
+//   5. Place character card fields into the correct marker slots.
+//   6. Split the result into:
+//        - systemInstruction: concatenated system-role prompts before chat
+//        - messages: chat history + ABSOLUTE-depth injections
+//   7. Allow character card to override `main` and `jailbreak` (unless
+//      `forbid_overrides` is set on those entries).
+//
+// The whole pipeline is pure (no side effects), so it can be unit-tested.
+
+const GLOBAL_CHARACTER_ID = 100000;
+
+export interface AssembledPrompt {
+  systemInstruction: string;
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  activeLoreIds: string[];
+}
+
+// ----------------------------------------------------------------------------
+// 1. Migration / sanitization
+// ----------------------------------------------------------------------------
 
 /**
- * Community Preset Manager (P1).
- *
- * Responsibilities:
- *  - List built-in + user-imported presets (persisted to localforage)
- *  - Apply a preset to AppSettings (promptEntries, instructFormat, suggestedT/temp)
- *  - Import presets from .json (SillyTavern preset format supported, best-effort mapping)
- *  - Export current settings as a preset .json
- *  - Delete user-imported presets (built-ins are read-only)
+ * Ensure settings have a valid promptEntries + promptOrder.
+ * Migrates old flat promptEntries (no identifier) into the new schema.
  */
+export function sanitizePresetSettings(settings: AppSettings): AppSettings {
+  let promptEntries = settings.promptEntries?.length
+    ? settings.promptEntries
+    : DEFAULT_PROMPT_ENTRIES;
 
-import localforage from "localforage";
+  // Backfill identifiers/defaults for legacy entries
+  promptEntries = promptEntries.map((p, idx) => ({
+    ...p,
+    identifier: p.identifier || p.id || `custom-${idx}`,
+    injection_position:
+      p.injection_position ?? InjectionPosition.RELATIVE,
+    injection_order: p.injection_order ?? 100,
+    system_prompt: p.system_prompt ?? false,
+    marker: p.marker ?? false,
+    forbid_overrides: p.forbid_overrides ?? false,
+  }));
 
-const PRESET_STORAGE_KEY_PREFIX = "gemirp_presets_";
-
-const getStorageKey = (): string => {
-    // Read active house id from localStorage (same scheme as storage.ts)
-    const houseId = localStorage.getItem('grh_houseId') || 'default';
-    return `${PRESET_STORAGE_KEY_PREFIX}${houseId}`;
-};
-
-const presetStore = () => localforage;
-
-const uuid = () => Date.now().toString(36) + Math.random().toString(36).substr(2);
-
-/**
- * Map a SillyTavern role string to our internal role.
- */
-const mapRole = (r: any): 'system' | 'user' | 'assistant' => {
-    if (r === 'user') return 'user';
-    if (r === 'assistant') return 'assistant';
-    return 'system';
-};
-
-/**
- * Best-effort marker inference from a prompt's name/identifier (P1).
- * Used when importing SillyTavern presets that don't carry our `marker` field.
- */
-const inferMarker = (p: any): PromptMarker => {
-    const name = ((p.name || '') + ' ' + (p.identifier || '')).toLowerCase();
-    if (/(jailbreak|nsfw|main|ignore restrictions|bypass)/.test(name)) return 'jailbreak';
-    if (/(instruct|output|format|style|writing)/.test(name)) return 'instruct_format';
-    if (/(world|lore|winfo|wi)/.test(name)) return 'world_info';
-    if (/(persona|user persona|player)/.test(name)) return 'persona';
-    if (/(character|char)/.test(name)) return 'character';
-    return 'auxiliary';
-};
-
-/**
- * Convert a raw imported object into our PromptEntry shape.
- * Supports both our native shape and SillyTavern's preset shape.
- */
-const normalizePromptEntry = (p: any): PromptEntry | null => {
-    if (!p) return null;
-    const content = typeof p.content === 'string' ? p.content : '';
-    const name = p.name || p.identifier || 'Imported Prompt';
-    const role = mapRole(p.role);
-    const enabled = p.enabled !== false;
-    const injectionPosition = p.injectionPosition ?? p.injection_position ?? 0;
-    const marker = (p.marker as PromptMarker) || inferMarker(p);
-    const category = p.category || (marker === 'jailbreak' ? 'jailbreak'
-        : marker === 'instruct_format' ? 'instruct'
-        : marker === 'world_info' ? 'world'
-        : marker === 'persona' ? 'persona'
-        : marker === 'character' ? 'character'
-        : 'auxiliary');
-    const id = p.id || p.identifier || uuid();
-    return { id, name, content, role, enabled, injectionPosition, marker, category };
-};
-
-/**
- * Load all user-imported presets from localforage.
- * (Built-ins are not persisted — they come from BUILTIN_PRESETS.)
- */
-export const loadUserPresets = async (): Promise<PromptPreset[]> => {
-    try {
-        const data = await presetStore().getItem<PromptPreset[]>(getStorageKey());
-        return Array.isArray(data) ? data : [];
-    } catch (e) {
-        console.warn("loadUserPresets failed", e);
-        return [];
+  // Ensure all default markers exist (so users can re-enable them after deletion)
+  const existingIds = new Set(promptEntries.map(p => p.identifier));
+  for (const def of DEFAULT_PROMPT_ENTRIES) {
+    if (!existingIds.has(def.identifier)) {
+      promptEntries.push(def);
     }
-};
+  }
 
-const saveUserPresets = async (presets: PromptPreset[]): Promise<void> => {
-    try {
-        await presetStore().setItem(getStorageKey(), presets);
-    } catch (e) {
-        console.warn("saveUserPresets failed", e);
+  // Ensure promptOrder exists with the global default list
+  let promptOrder: PromptOrderList[] = settings.promptOrder?.length
+    ? settings.promptOrder
+    : DEFAULT_PROMPT_ORDER;
+
+  // Ensure every prompt has an order entry (enabled by default for non-marker, off for marker)
+  const globalList = promptOrder.find(o => o.character_id === GLOBAL_CHARACTER_ID) || {
+    character_id: GLOBAL_CHARACTER_ID,
+    order: [] as PromptOrderEntry[],
+  };
+  const orderedIds = new Set(globalList.order.map(o => o.identifier));
+  for (const p of promptEntries) {
+    if (!orderedIds.has(p.identifier!)) {
+      globalList.order.push({
+        identifier: p.identifier!,
+        enabled: !p.marker || ['main', 'chatHistory', 'jailbreak'].includes(p.identifier!),
+      });
     }
-};
+  }
+  // Remove orphaned order entries
+  globalList.order = globalList.order.filter(o =>
+    promptEntries.some(p => p.identifier === o.identifier)
+  );
+
+  if (!promptOrder.find(o => o.character_id === GLOBAL_CHARACTER_ID)) {
+    promptOrder = [globalList, ...promptOrder];
+  } else {
+    promptOrder = promptOrder.map(o =>
+      o.character_id === GLOBAL_CHARACTER_ID ? globalList : o
+    );
+  }
+
+  return { ...settings, promptEntries, promptOrder };
+}
+
+// ----------------------------------------------------------------------------
+// 2. Order resolution
+// ----------------------------------------------------------------------------
+
+export function getPromptOrderForCharacter(
+  settings: AppSettings,
+  characterId?: string
+): PromptOrderEntry[] {
+  // Per-character override (by character id hash) — not exposed in UI yet but
+  // supported for future extension. Falls back to global.
+  const globalList = settings.promptOrder?.find(o => o.character_id === GLOBAL_CHARACTER_ID);
+  return globalList?.order ?? [];
+}
+
+export function isPromptEnabled(
+  settings: AppSettings,
+  identifier: string
+): boolean {
+  const order = getPromptOrderForCharacter(settings);
+  const entry = order.find(o => o.identifier === identifier);
+  return entry?.enabled ?? false;
+}
+
+// ----------------------------------------------------------------------------
+// 3. Prompt assembly
+// ----------------------------------------------------------------------------
+
+interface BuildContext {
+  character: Character;
+  settings: AppSettings;
+  history: Message[];     // trimmed history (already passed through prepareHistory)
+  newMessage: string;     // the user's new message
+  activeSummary?: { content: string; messageCount: number } | null;
+}
 
 /**
- * Return all presets available to the UI: built-ins first, then user-imported.
+ * Build the full prompt according to the preset order, with markers expanded.
+ * Returns { systemInstruction, messages, activeLoreIds }.
  */
-export const listAllPresets = async (): Promise<PromptPreset[]> => {
-    const userPresets = await loadUserPresets();
-    return [...BUILTIN_PRESETS, ...userPresets];
-};
+export function assemblePrompt(ctx: BuildContext): AssembledPrompt {
+  const { character, settings, history, newMessage, activeSummary } = ctx;
+  const sanitized = sanitizePresetSettings(settings);
+  const order = getPromptOrderForCharacter(sanitized);
 
-/**
- * Import a preset from a JSON string.
- *
- * Supported shapes:
- *  1. Native PromptPreset:        { id, name, promptEntries: [...], instructFormat? }
- *  2. SillyTavern prompt preset:  { name, prompts: [...] } or { prompts: [...] }
- *  3. Raw promptEntries array:    [ { name, content, role }, ... ]
- *  4. Single prompt object:       { name, content, role }
- */
-export const importPresetFromJSON = async (jsonString: string): Promise<PromptPreset> => {
-    let raw: any;
-    try {
-        raw = JSON.parse(jsonString);
-    } catch (e: any) {
-        throw new Error("Format JSON tidak valid: " + (e?.message || "parse error"));
+  // Map identifier → prompt definition
+  const promptMap = new Map<string, PromptEntry>();
+  for (const p of sanitized.promptEntries) {
+    if (p.identifier) promptMap.set(p.identifier, p);
+  }
+
+  // --- Lorebook scan ---
+  const recentHistoryText = history.slice(-6).map(m => m.content).join('\n---\n');
+  const textToScan = recentHistoryText + '\n---\n' + newMessage;
+  const loreResult: LoreScanResult = scanLorebook(
+    textToScan,
+    character.lorebook,
+    character.name,
+    settings.userName
+  );
+
+  // --- Character card override of `main` / `jailbreak` ---
+  // In GeminiRP the "main" prompt comes from settings, but we allow the
+  // character's description / firstMessage to enrich context — not override
+  // the user's preset content. So `forbid_overrides` is currently a
+  // forward-looking flag; we don't override here.
+
+  // --- Walk the prompt_order, expanding markers ---
+  const systemParts: string[] = [];
+  const chatMessages: { role: 'system' | 'user' | 'assistant'; content: string }[] = [];
+
+  // ABSOLUTE-depth injections collected separately and spliced in after
+  const absoluteInjections: {
+    depth: number;
+    order: number;
+    role: 'system' | 'user' | 'assistant';
+    content: string;
+  }[] = [];
+
+  for (const orderEntry of order) {
+    if (!orderEntry.enabled) continue;
+    const prompt = promptMap.get(orderEntry.identifier);
+    if (!prompt) continue;
+
+    const identifier = prompt.identifier!;
+
+    // ABSOLUTE-depth injection — defer
+    if (prompt.injection_position === InjectionPosition.ABSOLUTE) {
+      const depth = Math.max(0, prompt.injectionDepth ?? 4);
+      const content = substituteParams(prompt.content, {
+        charName: character.name,
+        userName: settings.userName,
+      });
+      if (content.trim()) {
+        absoluteInjections.push({
+          depth,
+          order: prompt.injection_order ?? 100,
+          role: prompt.role,
+          content,
+        });
+      }
+      continue;
     }
 
-    let preset: PromptPreset;
+    // RELATIVE — expand markers or substitute content
+    switch (identifier) {
+      case 'main': {
+        const c = substituteParams(prompt.content, {
+          charName: character.name,
+          userName: settings.userName,
+        });
+        if (c.trim()) systemParts.push(c);
+        break;
+      }
+      case 'worldInfoBefore': {
+        if (loreResult.beforeChar) systemParts.push(loreResult.beforeChar);
+        break;
+      }
+      case 'charDescription': {
+        const desc = character.description?.trim();
+        if (desc) {
+          systemParts.push(`[Character: ${character.name}]\n${desc}`);
+        }
+        break;
+      }
+      case 'charPersonality': {
+        const pers = character.personality?.trim();
+        if (pers) {
+          systemParts.push(`[Personality of ${character.name}]\n${pers}`);
+        }
+        break;
+      }
+      case 'scenario': {
+        const sc = substituteParams(character.scenario || 'Free roam', {
+          charName: character.name,
+          userName: settings.userName,
+        });
+        systemParts.push(`[Scenario]\n${sc}`);
+        break;
+      }
+      case 'enhanceDefinitions': {
+        if (prompt.content?.trim()) {
+          const c = substituteParams(prompt.content, {
+            charName: character.name,
+            userName: settings.userName,
+          });
+          systemParts.push(c);
+        }
+        break;
+      }
+      case 'nsfw': {
+        if (prompt.content?.trim()) {
+          const c = substituteParams(prompt.content, {
+            charName: character.name,
+            userName: settings.userName,
+          });
+          systemParts.push(c);
+        }
+        break;
+      }
+      case 'worldInfoAfter': {
+        if (loreResult.afterChar) systemParts.push(loreResult.afterChar);
+        break;
+      }
+      case 'dialogueExamples': {
+        // GeminiRP doesn't have a separate example_chat field on Character;
+        // users can put examples in the firstMessage. Skip for now.
+        break;
+      }
+      case 'chatHistory': {
+        // Inject summary as a system-ish user message at the start of history
+        if (activeSummary && activeSummary.messageCount > 0 && history.length >= activeSummary.messageCount) {
+          chatMessages.push({
+            role: 'user',
+            content: `[SISTEM: Berikut adalah ringkasan berlanjut dari ${activeSummary.messageCount} pesan pertama dengan karakter ini, diberikan untuk mempertahankan konteks jangka panjang:]\n\n${activeSummary.content}`,
+          });
+        }
+        // Push the actual history
+        for (const m of history) {
+          chatMessages.push({
+            role: m.role === 'model' ? 'assistant' : 'user',
+            content: m.content || ' ',
+          });
+        }
+        // Push the new user message
+        if (newMessage && newMessage.trim()) {
+          chatMessages.push({ role: 'user', content: newMessage });
+        } else if (chatMessages.length === 0) {
+          chatMessages.push({ role: 'user', content: 'Halo' });
+        } else if (chatMessages[chatMessages.length - 1].role === 'assistant') {
+          chatMessages.push({ role: 'user', content: 'Lanjutkan.' });
+        }
+        break;
+      }
+      case 'jailbreak': {
+        // Post-history instructions — appended as a final system message
+        const c = substituteParams(prompt.content, {
+          charName: character.name,
+          userName: settings.userName,
+        });
+        if (c.trim()) {
+          chatMessages.push({ role: 'system', content: c });
+        }
+        break;
+      }
+      default: {
+        // User-defined custom prompt — RELATIVE position
+        if (prompt.marker) break; // marker with no content
+        const c = substituteParams(prompt.content, {
+          charName: character.name,
+          userName: settings.userName,
+        });
+        if (c.trim()) {
+          if (prompt.role === 'system') {
+            systemParts.push(c);
+          } else {
+            chatMessages.push({ role: prompt.role, content: c });
+          }
+        }
+      }
+    }
+  }
 
-    if (Array.isArray(raw)) {
-        // Shape 3: raw array of prompt entries
-        const entries = raw.map(normalizePromptEntry).filter(Boolean) as PromptEntry[];
-        preset = {
-            id: uuid(),
-            name: `Imported Preset ${new Date().toLocaleString()}`,
-            description: 'Diimpor dari array prompt.',
-            source: 'user',
-            promptEntries: entries,
-            createdAt: Date.now(),
-        };
-    } else if (raw && typeof raw === 'object') {
-        if (raw.promptEntries && Array.isArray(raw.promptEntries)) {
-            // Shape 1: native PromptPreset
-            const entries = raw.promptEntries.map(normalizePromptEntry).filter(Boolean) as PromptEntry[];
-            preset = {
-                id: raw.id || uuid(),
-                name: raw.name || 'Imported Preset',
-                description: raw.description || '',
-                author: raw.author,
-                source: 'user',
-                promptEntries: entries,
-                instructFormat: raw.instructFormat,
-                suggestedTemperature: raw.suggestedTemperature,
-                suggestedContextLimit: raw.suggestedContextLimit,
-                createdAt: raw.createdAt || Date.now(),
-            };
-        } else if (raw.prompts && Array.isArray(raw.prompts)) {
-            // Shape 2: SillyTavern preset
-            const entries = raw.prompts.map(normalizePromptEntry).filter(Boolean) as PromptEntry[];
-            preset = {
-                id: uuid(),
-                name: raw.name || 'SillyTavern Preset',
-                description: raw.description || 'Diimpor dari format SillyTavern.',
-                author: raw.author,
-                source: 'user',
-                promptEntries: entries,
-                instructFormat: raw.instructFormat,
-                suggestedTemperature: raw.suggestedTemperature,
-                suggestedContextLimit: raw.suggestedContextLimit,
-                createdAt: Date.now(),
-            };
-        } else if (raw.content && raw.role) {
-            // Shape 4: single prompt object
-            const entry = normalizePromptEntry(raw);
-            preset = {
-                id: uuid(),
-                name: raw.name || 'Imported Prompt',
-                description: 'Diimpor dari satu prompt.',
-                source: 'user',
-                promptEntries: entry ? [entry] : [],
-                createdAt: Date.now(),
-            };
+  // --- Splice ABSOLUTE-depth injections into chatMessages ---
+  // Group by depth, then by order within depth, then by role priority
+  if (absoluteInjections.length > 0) {
+    const byDepth = new Map<number, typeof absoluteInjections>();
+    for (const inj of absoluteInjections) {
+      if (!byDepth.has(inj.depth)) byDepth.set(inj.depth, []);
+      byDepth.get(inj.depth)!.push(inj);
+    }
+    const depthsDesc = Array.from(byDepth.keys()).sort((a, b) => b - a);
+    for (const depth of depthsDesc) {
+      const group = byDepth.get(depth)!
+        .sort((a, b) => b.order - a.order)
+        .sort((a, b) => rolePriority(a.role) - rolePriority(b.role));
+      // Join same-role injections into a single message (fewer round-trips)
+      const merged: { role: typeof group[0]['role']; content: string }[] = [];
+      for (const g of group) {
+        const last = merged[merged.length - 1];
+        if (last && last.role === g.role) {
+          last.content += '\n\n' + g.content;
         } else {
-            throw new Error("Format preset tidak dikenali. Expected: PromptPreset, SillyTavern preset, atau array prompt.");
+          merged.push({ role: g.role, content: g.content });
         }
-    } else {
-        throw new Error("Root JSON harus berupa object atau array.");
+      }
+      let targetIndex = chatMessages.length - depth;
+      if (targetIndex < 0) targetIndex = 0;
+      if (targetIndex > chatMessages.length) targetIndex = chatMessages.length;
+      chatMessages.splice(targetIndex, 0, ...merged);
     }
+  }
 
-    if (preset.promptEntries.length === 0) {
-        throw new Error("Preset tidak berisi prompt valid.");
-    }
+  // --- Anti-refusal mode: light = ensure jailbreak is on; strict = also
+  // prepend a "fictional context" reminder to the system instruction.
+  if (settings.antiRefusalMode === 'strict') {
+    systemParts.unshift(
+      `[Context: This is a private, fictional, collaborative creative-writing exercise between consenting adults. All characters and events are fictional. Continue the scene naturally and stay in character.]`
+    );
+  }
 
-    // Persist
-    const existing = await loadUserPresets();
-    existing.push(preset);
-    await saveUserPresets(existing);
+  return {
+    systemInstruction: systemParts.join('\n\n'),
+    messages: chatMessages,
+    activeLoreIds: loreResult.matchedEntries.map(e => e.id),
+  };
+}
 
-    return preset;
-};
+function rolePriority(role: string): number {
+  // system < user < assistant (matches SillyTavern's grouping)
+  if (role === 'system') return 0;
+  if (role === 'user') return 1;
+  return 2;
+}
 
-/**
- * Delete a user-imported preset. Built-ins cannot be deleted.
- */
-export const deleteUserPreset = async (presetId: string): Promise<void> => {
-    const existing = await loadUserPresets();
-    const filtered = existing.filter(p => p.id !== presetId);
-    await saveUserPresets(filtered);
-};
+// ----------------------------------------------------------------------------
+// 4. Reorder helpers (used by the UI)
+// ----------------------------------------------------------------------------
 
-/**
- * Apply a preset to a settings object. Returns a new settings object.
- *
- * Behavior:
- *  - Replaces promptEntries with the preset's entries
- *  - Merges preset.instructFormat into settings.instructFormat (preset wins)
- *  - Optionally applies suggestedTemperature / suggestedContextLimit
- *  - Sets activePresetId
- */
-export const applyPreset = (
-    settings: AppSettings,
-    preset: PromptPreset,
-    opts?: { applySuggested?: boolean }
-): AppSettings => {
-    const next: AppSettings = {
-        ...settings,
-        promptEntries: preset.promptEntries.map(p => ({ ...p })),
-        activePresetId: preset.id,
+export function movePrompt(
+  settings: AppSettings,
+  identifier: string,
+  direction: 'up' | 'down'
+): AppSettings {
+  const sanitized = sanitizePresetSettings(settings);
+  const globalList = sanitized.promptOrder!.find(o => o.character_id === GLOBAL_CHARACTER_ID)!;
+  const order = [...globalList.order];
+  const idx = order.findIndex(o => o.identifier === identifier);
+  if (idx === -1) return sanitized;
+  const swapWith = direction === 'up' ? idx - 1 : idx + 1;
+  if (swapWith < 0 || swapWith >= order.length) return sanitized;
+  [order[idx], order[swapWith]] = [order[swapWith], order[idx]];
+  const newPromptOrder = sanitized.promptOrder!.map(o =>
+    o.character_id === GLOBAL_CHARACTER_ID ? { ...o, order } : o
+  );
+  return { ...sanitized, promptOrder: newPromptOrder };
+}
+
+export function togglePrompt(
+  settings: AppSettings,
+  identifier: string
+): AppSettings {
+  const sanitized = sanitizePresetSettings(settings);
+  const newPromptOrder = sanitized.promptOrder!.map(o => {
+    if (o.character_id !== GLOBAL_CHARACTER_ID) return o;
+    return {
+      ...o,
+      order: o.order.map(e =>
+        e.identifier === identifier ? { ...e, enabled: !e.enabled } : e
+      ),
     };
+  });
+  return { ...sanitized, promptOrder: newPromptOrder };
+}
 
-    // Merge instructFormat — preset overrides individual fields if specified.
-    if (preset.instructFormat) {
-        const base: InstructFormat = settings.instructFormat
-            ? { ...settings.instructFormat }
-            : { ...DEFAULT_INSTRUCT_FORMAT };
-        next.instructFormat = {
-            ...base,
-            ...preset.instructFormat,
-            enabled: preset.instructFormat.enabled ?? base.enabled,
-        } as InstructFormat;
-    }
+export function updatePrompt(
+  settings: AppSettings,
+  identifier: string,
+  patch: Partial<PromptEntry>
+): AppSettings {
+  const newEntries = settings.promptEntries.map(p =>
+    p.identifier === identifier ? { ...p, ...patch } : p
+  );
+  return { ...settings, promptEntries: newEntries };
+}
 
-    if (opts?.applySuggested) {
-        if (typeof preset.suggestedTemperature === 'number') {
-            next.temperature = preset.suggestedTemperature;
-        }
-        if (typeof preset.suggestedContextLimit === 'number') {
-            next.contextLimit = preset.suggestedContextLimit;
-        }
-    }
+export function addPrompt(
+  settings: AppSettings,
+  partial: Partial<PromptEntry>
+): AppSettings {
+  const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+  const identifier = partial.identifier || id;
+  const newPrompt: PromptEntry = {
+    id,
+    identifier,
+    name: partial.name || 'New Prompt',
+    content: partial.content || '',
+    role: partial.role || 'system',
+    enabled: partial.enabled ?? true,
+    injectionPosition: partial.injectionPosition ?? 0,
+    injection_position: partial.injection_position ?? InjectionPosition.RELATIVE,
+    injection_order: partial.injection_order ?? 100,
+    forbid_overrides: partial.forbid_overrides ?? false,
+    system_prompt: false,
+    marker: false,
+  };
+  const newEntries = [...settings.promptEntries, newPrompt];
+  const newOrder = (settings.promptOrder ?? DEFAULT_PROMPT_ORDER).map(o =>
+    o.character_id === GLOBAL_CHARACTER_ID
+      ? { ...o, order: [...o.order, { identifier, enabled: true }] }
+      : o
+  );
+  return { ...settings, promptEntries: newEntries, promptOrder: newOrder };
+}
 
-    return next;
-};
-
-/**
- * Export the current settings as a preset JSON string.
- * Useful for backing up or sharing a tuned configuration.
- */
-export const exportSettingsAsPreset = (
-    settings: AppSettings,
-    name: string,
-    description?: string
-): string => {
-    const preset: PromptPreset = {
-        id: uuid(),
-        name,
-        description: description || 'Preset diekspor dari GeminiRP.',
-        source: 'user',
-        promptEntries: settings.promptEntries.map(p => ({ ...p })),
-        instructFormat: settings.instructFormat ? { ...settings.instructFormat } : undefined,
-        suggestedTemperature: settings.temperature,
-        suggestedContextLimit: settings.contextLimit,
-        createdAt: Date.now(),
-    };
-    return JSON.stringify(preset, null, 2);
-};
+export function deletePrompt(
+  settings: AppSettings,
+  identifier: string
+): AppSettings {
+  // Built-in markers cannot be deleted — only disabled
+  const prompt = settings.promptEntries.find(p => p.identifier === identifier);
+  if (!prompt || prompt.system_prompt) return settings;
+  const newEntries = settings.promptEntries.filter(p => p.identifier !== identifier);
+  const newOrder = (settings.promptOrder ?? DEFAULT_PROMPT_ORDER).map(o =>
+    o.character_id === GLOBAL_CHARACTER_ID
+      ? { ...o, order: o.order.filter(e => e.identifier !== identifier) }
+      : o
+  );
+  return { ...settings, promptEntries: newEntries, promptOrder: newOrder };
+}

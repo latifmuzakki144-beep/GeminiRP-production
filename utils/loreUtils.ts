@@ -1,142 +1,270 @@
-import { LorebookEntry } from "../types";
-import { processPrompt } from "./promptUtils";
-import { Persona } from "../types";
+import {
+  LorebookEntry,
+  LorePosition,
+  LoreSelectLogic,
+  Message,
+} from '../types';
+import { substituteParams } from './promptUtils';
+
+// ============================================================================
+// LOREBOOK ENGINE — SillyTavern-inspired
+// ============================================================================
+//
+// Activation model:
+//   - Each entry has `keys` (primary) and optional `secondaryKeys`.
+//   - Primary keys match via substring/regex/whole-word (case-insensitive
+//     by default; configurable per-entry).
+//   - If secondaryKeys exist, the `selectiveLogic` enum decides how they
+//     combine with the primary match:
+//        AND_ANY (default) — primary AND (any secondary)
+//        NOT_ALL           — primary AND NOT (all secondary)
+//        NOT_ANY           — primary AND NOT (any secondary)
+//        AND_ALL           — primary AND (all secondary)
+//   - `alwaysOn` short-circuits all matching — entry always activates.
+//   - `probability` (0..100) is rolled once per scan.
+//   - `disable`/`enabled=false` skips the entry entirely.
+//
+// Position model:
+//   - BEFORE_CHAR (default) — text goes into `beforeChar` bucket, prepended
+//     before character description in the system prompt.
+//   - AFTER_CHAR — text goes into `afterChar` bucket, appended after
+//     character description but before chat history.
+//   - AT_DEPTH — entry is added to `atDepth` bucket with its `depth` value,
+//     to be spliced into the chat history N messages from the end.
+//
+// Recursion:
+//   - If `recursive` is enabled (default true), activated entries' content
+//     is added to the scan buffer and a second scan pass runs. This lets
+//     an entry that mentions another entry's keyword trigger that entry
+//     too. We cap recursion at 3 levels to avoid runaway.
+
+const MAX_RECURSION = 3;
+
+export interface LoreScanResult {
+  /** Text to inject BEFORE the character description (position=BEFORE_CHAR) */
+  beforeChar: string;
+  /** Text to inject AFTER the character description (position=AFTER_CHAR) */
+  afterChar: string;
+  /** Depth-keyed injections for AT_DEPTH entries */
+  atDepth: { depth: number; role: 'system' | 'user' | 'assistant'; content: string }[];
+  /** All matched entries (for UI display) */
+  matchedEntries: LorebookEntry[];
+  /** For back-compat: joined before+after text */
+  loreText: string;
+}
+
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+function matchKey(
+  haystack: string,
+  key: string,
+  entry: LorebookEntry
+): boolean {
+  const trimmed = key.trim();
+  if (!trimmed) return false;
+
+  // Regex support: /pattern/flags
+  if (trimmed.startsWith('/') && trimmed.lastIndexOf('/') > 0) {
+    const lastSlash = trimmed.lastIndexOf('/');
+    const pattern = trimmed.slice(1, lastSlash);
+    const flags = trimmed.slice(lastSlash + 1).includes('i') ? 'i' : '';
+    try {
+      return new RegExp(pattern, flags).test(haystack);
+    } catch {
+      return false;
+    }
+  }
+
+  const caseSensitive = entry.caseSensitive ?? false;
+  const wholeWords = entry.matchWholeWords ?? false;
+  const hay = caseSensitive ? haystack : haystack.toLowerCase();
+  const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
+
+  // Indonesian prefix/suffix handling for short keys (legacy behavior)
+  if (needle.length <= 2 || wholeWords) {
+    const re = new RegExp(`\\b${escapeRegex(needle)}\\b`, caseSensitive ? '' : 'i');
+    return re.test(haystack);
+  }
+
+  // Indonesian affixes (me-, di-, ber-, ter-, pe-, ke-, se-, -nya, -kan, -i, -lah, -kah, -ku, -mu)
+  const affixRe = new RegExp(
+    `\\b(?:me|di|ber|ter|pe|ke|se)?${escapeRegex(needle)}(?:nya|kan|i|lah|kah|ku|mu)?\\b`,
+    caseSensitive ? '' : 'i'
+  );
+  return affixRe.test(haystack);
+}
+
+function matchKeys(
+  haystack: string,
+  keys: string[],
+  entry: LorebookEntry
+): boolean {
+  return keys.some(k => matchKey(haystack, k, entry));
+}
+
+function matchAllKeys(
+  haystack: string,
+  keys: string[],
+  entry: LorebookEntry
+): boolean {
+  return keys.every(k => matchKey(haystack, k, entry));
+}
 
 /**
- * Default priority when not specified. Mirrors SillyTavern semantics:
- * higher priority wins the budget race, default 10.
+ * Run one activation pass over `entries` against `scanBuffer`.
+ * Returns the entries that activated during this pass.
  */
-const DEFAULT_PRIORITY = 10;
+function activationPass(
+  entries: LorebookEntry[],
+  scanBuffer: string,
+  alreadyActivated: Set<string>
+): LorebookEntry[] {
+  const activated: LorebookEntry[] = [];
+  for (const entry of entries) {
+    if (alreadyActivated.has(entry.id)) continue;
+    if (entry.enabled === false || entry.disable === true) continue;
 
-/**
- * Estimate tokens for a string (rough: 1 token ≈ 4 chars).
- * Used by the budget-aware lorebook scan.
- */
-const estimateTokens = (s: string): number => Math.ceil((s || "").length / 4);
+    // Probability roll
+    const prob = entry.probability ?? 100;
+    if (prob < 100 && Math.random() * 100 >= prob) continue;
 
-/**
- * Memindai teks (pesan user + history singkat) terhadap Lorebook.
- * Mengembalikan objek berisi teks gabungan dan metadata entry yang cocok.
- *
- * P2 additions:
- *  - priority-aware sorting (higher priority injected first)
- *  - per-entry tokenBudget enforcement
- *  - totalBudget optional cap (passed by caller from settings)
- *  - disable flag respected
- */
-export const scanLorebook = (
-    textToScan: string,
-    lorebook: LorebookEntry[] | undefined,
-    charName: string,
-    userName: string,
-    persona?: Persona | null,
-    totalBudgetTokens: number = 0  // 0 = unlimited
-): { loreText: string; matchedEntries: LorebookEntry[]; droppedEntries: LorebookEntry[] } => {
-    if (!lorebook || lorebook.length === 0) return { loreText: "", matchedEntries: [], droppedEntries: [] };
+    // alwaysOn short-circuits matching
+    let isMatch = false;
+    if (entry.alwaysOn) {
+      isMatch = true;
+    } else {
+      const primaryKeys = (entry.keys || []).filter(k => k.trim());
+      if (primaryKeys.length === 0) continue; // no keys, not alwaysOn → skip
 
-    const matchedEntries: LorebookEntry[] = [];
-    const normalizedText = textToScan.toLowerCase();
+      const primaryMatch = matchKeys(scanBuffer, primaryKeys, entry);
+      if (!primaryMatch) continue;
 
-    lorebook.forEach(info => {
-        // Skip if disabled or explicitly disabled via disable flag (P2)
-        if (info.enabled === false) return;
-        if (info.disable) return;
-
-        // 1. Primary Trigger Check
-        const primaryKeys = info.keys.filter(k => k.trim() !== "");
-        const secondaryKeys = (info.secondaryKeys || []).filter(k => k.trim() !== "");
-
-        let isPrimaryMatch = info.alwaysOn || primaryKeys.length === 0;
-
-        if (!isPrimaryMatch) {
-            isPrimaryMatch = primaryKeys.some(key => {
-                const trimmedKey = key.trim().toLowerCase();
-                if (!trimmedKey) return false;
-
-                const escapedKey = trimmedKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-                // If keyword is very short, be strict with word boundaries
-                if (trimmedKey.length <= 2) {
-                    return new RegExp(`\\b${escapedKey}\\b`, 'i').test(normalizedText);
-                }
-
-                // For Indonesian: handle common prefixes (me, di, ber, ter, pe, ke, se)
-                // and suffixes (nya, kan, i, lah, kah, ku, mu)
-                const regex = new RegExp(`\\b(?:me|di|ber|ter|pe|ke|se)?${escapedKey}(?:nya|kan|i|lah|kah|ku|mu)?\\b`, 'i');
-                return regex.test(normalizedText);
-            });
+      const secondaryKeys = (entry.secondaryKeys || []).filter(k => k.trim());
+      if (secondaryKeys.length === 0) {
+        isMatch = true;
+      } else {
+        const logic = entry.selectiveLogic ?? LoreSelectLogic.AND_ANY;
+        switch (logic) {
+          case LoreSelectLogic.AND_ANY:
+            isMatch = matchKeys(scanBuffer, secondaryKeys, entry);
+            break;
+          case LoreSelectLogic.AND_ALL:
+            isMatch = matchAllKeys(scanBuffer, secondaryKeys, entry);
+            break;
+          case LoreSelectLogic.NOT_ANY:
+            isMatch = !matchKeys(scanBuffer, secondaryKeys, entry);
+            break;
+          case LoreSelectLogic.NOT_ALL:
+            isMatch = !matchAllKeys(scanBuffer, secondaryKeys, entry);
+            break;
         }
-
-        // 2. Secondary/Selective Check (Logical AND)
-        if (isPrimaryMatch && !info.alwaysOn && secondaryKeys.length > 0) {
-            const isSecondaryMatch = secondaryKeys.some(key => {
-                const trimmedKey = key.trim().toLowerCase();
-                const escapedKey = trimmedKey.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
-                if (trimmedKey.length <= 2) {
-                    return new RegExp(`\\b${escapedKey}\\b`, 'i').test(normalizedText);
-                }
-
-                const regex = new RegExp(`\\b(?:me|di|ber|ter|pe|ke|se)?${escapedKey}(?:nya|kan|i|lah|kah|ku|mu)?\\b`, 'i');
-                return regex.test(normalizedText);
-            });
-
-            if (!isSecondaryMatch) {
-                isPrimaryMatch = false; // Vetoed by selective logic
-            }
-        }
-
-        if (isPrimaryMatch) {
-            matchedEntries.push(info);
-        }
-    });
-
-    // --- P2: Priority sort (descending) then stable by original order ---
-    // Higher priority first; ties keep insertion order (stable sort).
-    const prioritySorted = matchedEntries
-        .map((e, originalIdx) => ({ e, originalIdx, prio: e.priority ?? DEFAULT_PRIORITY }))
-        .sort((a, b) => {
-            if (b.prio !== a.prio) return b.prio - a.prio;
-            return a.originalIdx - b.originalIdx; // stable
-        })
-        .map(x => x.e);
-
-    // --- P2: Budget enforcement ---
-    const droppedEntries: LorebookEntry[] = [];
-    const activeLoreTexts: string[] = [];
-    let runningTokens = 0;
-
-    for (const entry of prioritySorted) {
-        // Per-entry budget cap (0 = unlimited)
-        const perEntryBudget = entry.tokenBudget && entry.tokenBudget > 0 ? entry.tokenBudget : Infinity;
-        // Global budget (0 = unlimited)
-        const globalBudget = totalBudgetTokens > 0 ? totalBudgetTokens : Infinity;
-
-        const processedText = processPrompt(entry.entry, charName, userName, persona);
-        let entryText = processedText;
-        let entryTokens = estimateTokens(entryText);
-
-        // If per-entry budget exceeded, truncate the entry text itself.
-        if (entryTokens > perEntryBudget) {
-            // Approx char cap (4 chars ≈ 1 token)
-            const charCap = Math.max(0, perEntryBudget * 4);
-            entryText = entryText.slice(0, charCap);
-            entryTokens = estimateTokens(entryText);
-        }
-
-        // If global budget would be exceeded by adding this entry, drop it.
-        if (runningTokens + entryTokens > globalBudget) {
-            droppedEntries.push(entry);
-            continue;
-        }
-
-        runningTokens += entryTokens;
-        activeLoreTexts.push(entryText);
+      }
     }
 
-    return {
-        loreText: activeLoreTexts.join('\n\n'),
-        matchedEntries: prioritySorted.filter(e => !droppedEntries.includes(e)),
-        droppedEntries
-    };
-};
+    if (isMatch) {
+      activated.push(entry);
+      alreadyActivated.add(entry.id);
+    }
+  }
+  return activated;
+}
+
+/**
+ * Scan the lorebook against `textToScan` (typically recent history + new message).
+ * Returns the assembled result with position-aware buckets.
+ */
+export function scanLorebook(
+  textToScan: string,
+  lorebook: LorebookEntry[] | undefined,
+  charName: string,
+  userName: string
+): LoreScanResult {
+  const empty: LoreScanResult = {
+    beforeChar: '',
+    afterChar: '',
+    atDepth: [],
+    matchedEntries: [],
+    loreText: '',
+  };
+  if (!lorebook || lorebook.length === 0) return empty;
+
+  const alreadyActivated = new Set<string>();
+  const allMatched: LorebookEntry[] = [];
+
+  // Initial scan
+  let scanBuffer = textToScan;
+  const initial = activationPass(lorebook, scanBuffer, alreadyActivated);
+  allMatched.push(...initial);
+
+  // Recursive passes — feed activated entries' content back into the scan buffer
+  let recursionLevel = 0;
+  let lastActivated = initial;
+  while (recursionLevel < MAX_RECURSION && lastActivated.length > 0) {
+    recursionLevel++;
+    const recurseContent = lastActivated
+      .map(e => substituteParams(e.entry, { charName, userName }))
+      .join('\n');
+    scanBuffer = scanBuffer + '\n' + recurseContent;
+    lastActivated = activationPass(lorebook, scanBuffer, alreadyActivated);
+    allMatched.push(...lastActivated);
+  }
+
+  // Sort by order (descending — higher order = injected first / further from chat)
+  const sorted = [...allMatched].sort(
+    (a, b) => (b.order ?? 100) - (a.order ?? 100)
+  );
+
+  // Bucket by position
+  const beforeParts: string[] = [];
+  const afterParts: string[] = [];
+  const atDepthParts: LoreScanResult['atDepth'] = [];
+
+  for (const entry of sorted) {
+    const content = substituteParams(entry.entry, { charName, userName });
+    if (!content.trim()) continue;
+
+    const pos = entry.position ?? LorePosition.BEFORE_CHAR;
+    switch (pos) {
+      case LorePosition.BEFORE_CHAR:
+        beforeParts.push(content);
+        break;
+      case LorePosition.AFTER_CHAR:
+        afterParts.push(content);
+        break;
+      case LorePosition.AT_DEPTH: {
+        const depth = Math.max(0, entry.depth ?? 4);
+        const role = entry.role || 'system';
+        atDepthParts.push({ depth, role, content });
+        break;
+      }
+    }
+  }
+
+  const beforeChar = beforeParts.join('\n\n');
+  const afterChar = afterParts.join('\n\n');
+
+  return {
+    beforeChar,
+    afterChar,
+    atDepth: atDepthParts,
+    matchedEntries: allMatched,
+    loreText: [beforeChar, afterChar].filter(Boolean).join('\n\n'),
+  };
+}
+
+/**
+ * Convenience helper for callers that only want the legacy flat loreText.
+ * Kept for back-compat with any external callers (e.g. extensions).
+ */
+export function scanLorebookLegacy(
+  textToScan: string,
+  lorebook: LorebookEntry[] | undefined,
+  charName: string,
+  userName: string
+): { loreText: string; matchedEntries: LorebookEntry[] } {
+  const result = scanLorebook(textToScan, lorebook, charName, userName);
+  return {
+    loreText: result.loreText,
+    matchedEntries: result.matchedEntries,
+  };
+}
