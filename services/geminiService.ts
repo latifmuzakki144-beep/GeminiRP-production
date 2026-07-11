@@ -138,6 +138,10 @@ function resolveProviderConfig(settings: AppSettings): ProviderConfig {
         if (sanitizedUrl.includes('generativelanguage.googleapis.com') && !sanitizedUrl.includes('/openai/')) {
             sanitizedUrl = sanitizedUrl.replace('/v1beta/chat/completions', '/v1beta/openai/chat/completions');
         }
+        // Auto-append /chat/completions if user only provided base URL (e.g. http://host/v1)
+        if (!sanitizedUrl.includes('/chat/completions')) {
+            sanitizedUrl = sanitizedUrl.replace(/\/+$/, '') + '/chat/completions';
+        }
         endpoint = sanitizedUrl;
         apiKey = settings.customApiKey?.trim() || "";
         providerName = "Custom Provider";
@@ -159,6 +163,34 @@ function resolveProviderConfig(settings: AppSettings): ProviderConfig {
     }
 
     return { endpoint, apiKey, providerName, modelId, temperature: temp };
+}
+
+// ── Server-side proxy helper (bypasses CORS for custom/local endpoints) ──
+const USE_PROXY_PROVIDERS = ['custom']; // providers that need server-side proxy
+
+function needsProxy(settings: AppSettings): boolean {
+    return USE_PROXY_PROVIDERS.includes(settings.serviceProvider);
+}
+
+async function proxyFetch(url: string, options: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+} = {}): Promise<Response> {
+    const res = await fetch('/api/proxy', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+            url,
+            method: options.method || 'POST',
+            headers: options.headers || {},
+            body: options.body,
+        }),
+    });
+
+    // The proxy streams SSE responses directly, so we return the raw Response
+    // so callers can use .json() or .body reader as needed.
+    return res;
 }
 
 // ============================================================================
@@ -231,12 +263,23 @@ async function _makeOpenAICompatRequest(
         };
         if (finalApiKey) headers['Authorization'] = `Bearer ${finalApiKey}`;
 
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-            mode: 'cors'
-        });
+        const useProxy = needsProxy(settings);
+        let response: Response;
+
+        if (useProxy) {
+            response = await proxyFetch(endpoint, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payload),
+            });
+        } else {
+            response = await fetch(endpoint, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payload),
+                mode: 'cors'
+            });
+        }
 
         if (!response.ok) {
             const err = await response.json().catch(() => ({}));
@@ -577,13 +620,22 @@ async function* _streamOpenAICompat(
 
     let response: Response;
     try {
-        response = await fetch(endpoint, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(payload),
-            mode: 'cors',
-            signal
-        });
+        const useProxy = needsProxy(settings);
+        if (useProxy) {
+            response = await proxyFetch(endpoint, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payload),
+            });
+        } else {
+            response = await fetch(endpoint, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(payload),
+                mode: 'cors',
+                signal
+            });
+        }
     } catch (error: any) {
         if (error.name === 'TypeError' && error.message === 'Failed to fetch') {
             throw new Error(`${providerName} Network Error. Kemungkinan CORS atau parameter max_tokens terlalu tinggi. Coba gunakan Proxy atau kurangi context.`);

@@ -97,9 +97,17 @@ const SettingsModal: React.FC<Props> = ({ isOpen, onClose, settings, onSave, onD
               headers['Authorization'] = `Bearer ${apiKey}`;
           }
 
-          const res = await fetch(baseUrl, {
-              headers: headers
-          });
+          // Route through server proxy for custom providers to avoid CORS
+          let res: Response;
+          if (provider === 'custom') {
+              res = await fetch('/api/proxy', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ url: baseUrl, method: 'GET', headers }),
+              });
+          } else {
+              res = await fetch(baseUrl, { headers });
+          }
           
           if (res.ok) {
               const data = await res.json();
