@@ -1,5 +1,5 @@
 import { AppSettings, Character, DEFAULT_SETTINGS, Message } from "../types";
-import { db } from "./firebase";
+import { db, firebaseEnabled } from "./firebase";
 import { collection, doc, getDoc, setDoc, getDocs, deleteDoc, writeBatch } from "firebase/firestore";
 import localforage from "localforage";
 
@@ -136,6 +136,7 @@ import { compressImage } from "./imageUtils";
 
 export const syncFromCloud = async (progress?: (msg: string) => void) => {
     checkHouse();
+    if (!firebaseEnabled) { if (progress) progress("Mode lokal — sinkronisasi dilewati."); return; }
     if (progress) progress("Mengunduh Pengaturan...");
     const settingsDoc = await getDoc(doc(db, 'houses', activeHouseId!, 'settings', 'main'));
     if (settingsDoc.exists()) {
@@ -168,6 +169,7 @@ export const syncFromCloud = async (progress?: (msg: string) => void) => {
 
 export const syncToCloud = async (progress?: (msg: string) => void) => {
     checkHouse();
+    if (!firebaseEnabled) return;
     
     let batch = writeBatch(db);
     let count = 0;
