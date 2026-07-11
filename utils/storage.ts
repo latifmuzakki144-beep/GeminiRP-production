@@ -1,289 +1,316 @@
 import { AppSettings, Character, DEFAULT_SETTINGS, Message } from "../types";
-import { db, firebaseEnabled } from "./firebase";
-import { collection, doc, getDoc, setDoc, getDocs, deleteDoc, writeBatch } from "firebase/firestore";
 import localforage from "localforage";
 
-let activeHouseId: string | null = localStorage.getItem('grh_houseId') || null;
+// ── House key management ──────────────────────────────────────────────────
+
+let activeHouseId: string | null = localStorage.getItem("grh_houseId") || null;
 
 export const setHouseId = (id: string) => {
-    activeHouseId = id;
-    localStorage.setItem('grh_houseId', id);
+  activeHouseId = id;
+  localStorage.setItem("grh_houseId", id);
 };
 
 export const getHouseId = () => activeHouseId;
 
 export const logout = async () => {
-    // Clear all keys belonging to this house explicitly
-    const keys = await localforage.keys();
-    for (const key of keys) {
-        if (key.startsWith(`${activeHouseId}_`)) {
-            await localforage.removeItem(key);
-        }
+  const keys = await localforage.keys();
+  for (const key of keys) {
+    if (key.startsWith(`${activeHouseId}_`)) {
+      await localforage.removeItem(key);
     }
-    activeHouseId = null;
-    localStorage.removeItem('grh_houseId');
+  }
+  activeHouseId = null;
+  localStorage.removeItem("grh_houseId");
 };
 
 const checkHouse = () => {
-    if (!activeHouseId) throw new Error("Tidak ada kunci rumah yang aktif.");
+  if (!activeHouseId) throw new Error("Tidak ada kunci rumah yang aktif.");
 };
 
-export enum OperationType {
-  CREATE = 'create',
-  UPDATE = 'update',
-  DELETE = 'delete',
-  LIST = 'list',
-  GET = 'get',
-  WRITE = 'write',
-}
+// ── API helper (injects X-House-Key) ─────────────────────────────────────
 
-interface FirestoreErrorInfo {
-  error: string;
-  operationType: OperationType;
-  path: string | null;
-}
-
-function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
-  console.error('FIREBASE RAW ERROR:', error);
-  const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
-    operationType,
-    path
+async function api<T>(path: string, opts: RequestInit = {}): Promise<T> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-House-Key": activeHouseId!,
+    ...(opts.headers as Record<string, string> | undefined),
+  };
+  const res = await fetch(`/api/store${path}`, { ...opts, headers });
+  if (!res.ok) {
+    const body = await res.text().catch(() => "");
+    throw new Error(`API ${opts.method || "GET"} ${path} failed (${res.status}): ${body}`);
   }
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
+  return res.json() as Promise<T>;
 }
 
-// --- LOCAL DB CACHING (Hyper Storage) ---
+// ── ChatSummary type ──────────────────────────────────────────────────────
+
+export interface ChatSummary {
+  content: string;
+  messageCount: number;
+}
+
+// ── Settings ──────────────────────────────────────────────────────────────
 
 export const loadSettings = async (): Promise<AppSettings> => {
-    checkHouse();
-    const data = await localforage.getItem<AppSettings>(`${activeHouseId}_settings`);
-    return data ? { ...DEFAULT_SETTINGS, ...data } : DEFAULT_SETTINGS;
+  checkHouse();
+  try {
+    const settings = await api<AppSettings | null>("/settings");
+    if (settings) {
+      const merged = { ...DEFAULT_SETTINGS, ...settings };
+      await localforage.setItem(`${activeHouseId}_settings`, merged);
+      return merged;
+    }
+  } catch (e) {
+    console.warn("loadSettings: server unavailable, using cache", e);
+  }
+  const cached = await localforage.getItem<AppSettings>(`${activeHouseId}_settings`);
+  return cached ? { ...DEFAULT_SETTINGS, ...cached } : DEFAULT_SETTINGS;
 };
 
 export const saveSettings = async (settings: AppSettings) => {
-    checkHouse();
-    await localforage.setItem(`${activeHouseId}_settings`, settings);
+  checkHouse();
+  await localforage.setItem(`${activeHouseId}_settings`, settings);
+  try {
+    await api("/settings", { method: "PUT", body: JSON.stringify(settings) });
+  } catch (e) {
+    console.warn("saveSettings: server write failed", e);
+  }
 };
 
+// ── Characters ────────────────────────────────────────────────────────────
+
 export const loadCharacters = async (): Promise<Character[]> => {
-    checkHouse();
-    const data = await localforage.getItem<Character[]>(`${activeHouseId}_characters`);
-    return data || [];
+  checkHouse();
+  try {
+    const chars = await api<Character[]>("/characters");
+    await localforage.setItem(`${activeHouseId}_characters`, chars);
+    return chars;
+  } catch (e) {
+    console.warn("loadCharacters: server unavailable, using cache", e);
+  }
+  return (await localforage.getItem<Character[]>(`${activeHouseId}_characters`)) || [];
 };
 
 export const saveCharacters = async (characters: Character[]) => {
-    checkHouse();
-    await localforage.setItem(`${activeHouseId}_characters`, characters);
+  checkHouse();
+  await localforage.setItem(`${activeHouseId}_characters`, characters);
+  try {
+    await api("/characters", { method: "PUT", body: JSON.stringify(characters) });
+  } catch (e) {
+    console.warn("saveCharacters: server write failed", e);
+  }
 };
 
 export const deleteCharacter = async (charId: string) => {
-    checkHouse();
-    const chars = await loadCharacters();
-    const newChars = chars.filter(c => c.id !== charId);
-    await saveCharacters(newChars);
-    await deleteChat(charId);
+  checkHouse();
+  // Update local cache
+  const chars = await loadCharacters();
+  const newChars = chars.filter((c) => c.id !== charId);
+  await localforage.setItem(`${activeHouseId}_characters`, newChars);
+  await localforage.removeItem(`${activeHouseId}_chat_${charId}`);
+  await localforage.removeItem(`${activeHouseId}_summary_${charId}`);
+  // Server-side delete (cascades chat + summary)
+  try {
+    await api(`/characters/${encodeURIComponent(charId)}`, { method: "DELETE" });
+  } catch (e) {
+    console.warn("deleteCharacter: server delete failed", e);
+  }
 };
 
+// ── Chat messages ─────────────────────────────────────────────────────────
+
 export const loadChat = async (charId: string): Promise<Message[]> => {
-    checkHouse();
-    const data = await localforage.getItem<Message[]>(`${activeHouseId}_chat_${charId}`);
-    return data || [];
+  checkHouse();
+  try {
+    const msgs = await api<Message[]>(`/chat/${encodeURIComponent(charId)}`);
+    await localforage.setItem(`${activeHouseId}_chat_${charId}`, msgs);
+    return msgs;
+  } catch (e) {
+    console.warn("loadChat: server unavailable, using cache", e);
+  }
+  return (await localforage.getItem<Message[]>(`${activeHouseId}_chat_${charId}`)) || [];
 };
 
 export const saveChat = async (charId: string, messages: Message[]) => {
-    checkHouse();
-    await localforage.setItem(`${activeHouseId}_chat_${charId}`, messages);
+  checkHouse();
+  await localforage.setItem(`${activeHouseId}_chat_${charId}`, messages);
+  try {
+    await api(`/chat/${encodeURIComponent(charId)}`, { method: "PUT", body: JSON.stringify(messages) });
+  } catch (e) {
+    console.warn("saveChat: server write failed", e);
+  }
 };
 
 export const deleteChat = async (charId: string) => {
-    checkHouse();
-    await localforage.removeItem(`${activeHouseId}_chat_${charId}`);
-    await saveChatSummary(charId, null);
+  checkHouse();
+  await localforage.removeItem(`${activeHouseId}_chat_${charId}`);
+  await localforage.removeItem(`${activeHouseId}_summary_${charId}`);
+  try {
+    await api(`/chat/${encodeURIComponent(charId)}`, { method: "DELETE" });
+  } catch (e) {
+    console.warn("deleteChat: server delete failed", e);
+  }
 };
 
 export const deleteMessage = async (charId: string, msgId: string) => {
-    checkHouse();
-    const msgs = await loadChat(charId);
-    const newMsgs = msgs.filter(m => m.id !== msgId);
-    await saveChat(charId, newMsgs);
+  checkHouse();
+  const msgs = await loadChat(charId);
+  const newMsgs = msgs.filter((m) => m.id !== msgId);
+  await saveChat(charId, newMsgs);
 };
 
-export interface ChatSummary {
-    content: string;
-    messageCount: number;
-}
+// ── Chat summaries ────────────────────────────────────────────────────────
 
 export const loadChatSummary = async (charId: string): Promise<ChatSummary | null> => {
-    checkHouse();
-    const data = await localforage.getItem<ChatSummary>(`${activeHouseId}_summary_${charId}`);
-    return data;
+  checkHouse();
+  try {
+    const summary = await api<ChatSummary | null>(`/summary/${encodeURIComponent(charId)}`);
+    if (summary) {
+      await localforage.setItem(`${activeHouseId}_summary_${charId}`, summary);
+    }
+    return summary;
+  } catch (e) {
+    console.warn("loadChatSummary: server unavailable, using cache", e);
+  }
+  return await localforage.getItem<ChatSummary>(`${activeHouseId}_summary_${charId}`);
 };
 
 export const saveChatSummary = async (charId: string, summary: ChatSummary | null) => {
-    checkHouse();
-    if (summary) {
-        await localforage.setItem(`${activeHouseId}_summary_${charId}`, summary);
-    } else {
-        await localforage.removeItem(`${activeHouseId}_summary_${charId}`);
+  checkHouse();
+  if (summary) {
+    await localforage.setItem(`${activeHouseId}_summary_${charId}`, summary);
+    try {
+      await api(`/summary/${encodeURIComponent(charId)}`, { method: "PUT", body: JSON.stringify(summary) });
+    } catch (e) {
+      console.warn("saveChatSummary: server write failed", e);
     }
+  } else {
+    await localforage.removeItem(`${activeHouseId}_summary_${charId}`);
+    try {
+      await api(`/summary/${encodeURIComponent(charId)}`, { method: "DELETE" });
+    } catch (e) {
+      console.warn("saveChatSummary: server delete failed", e);
+    }
+  }
 };
 
-import { compressImage } from "./imageUtils";
-
-// --- SYNC TO/FROM CLOUD (FIREBASE) ---
+// ── Sync helpers (replaces Firebase sync; primes cache from server) ───────
 
 export const syncFromCloud = async (progress?: (msg: string) => void) => {
-    checkHouse();
-    if (!firebaseEnabled) { if (progress) progress("Mode lokal — sinkronisasi dilewati."); return; }
-    if (progress) progress("Mengunduh Pengaturan...");
-    const settingsDoc = await getDoc(doc(db, 'houses', activeHouseId!, 'settings', 'main'));
-    if (settingsDoc.exists()) {
-        await saveSettings(settingsDoc.data() as AppSettings);
-    }
+  checkHouse();
+  try {
+    if (progress) progress("Mengunduh dari server...");
+    const data = await api<{ settings: AppSettings | null; characters: Character[] }>("/bootstrap");
 
-    if (progress) progress("Mengunduh Karakter...");
-    const charSnap = await getDocs(collection(db, 'houses', activeHouseId!, 'characters'));
-    const characters = charSnap.docs.map(d => d.data() as Character);
-    await saveCharacters(characters);
-    
-    let chatCount = 0;
-    for (const char of characters) {
-        if (progress) progress(`Mengunduh Obrolan... (${++chatCount}/${characters.length})`);
-        
-        // Load summary
-        const sumDoc = await getDoc(doc(db, 'houses', activeHouseId!, 'summaries', char.id));
-        if (sumDoc.exists()) await saveChatSummary(char.id, sumDoc.data() as ChatSummary);
-        
-        // Load messages
-        const msgSnap = await getDocs(collection(db, 'houses', activeHouseId!, 'chats', char.id, 'messages'));
-        const msgs = msgSnap.docs.map(d => d.data() as Message);
-        msgs.sort((a, b) => a.timestamp - b.timestamp);
+    if (data.settings) {
+      await localforage.setItem(`${activeHouseId}_settings`, { ...DEFAULT_SETTINGS, ...data.settings });
+    }
+    await localforage.setItem(`${activeHouseId}_characters`, data.characters);
+
+    if (progress) progress("Mengunduh Obrolan...");
+    for (const char of data.characters) {
+      try {
+        const msgs = await api<Message[]>(`/chat/${encodeURIComponent(char.id)}`);
         if (msgs.length > 0) {
-            await saveChat(char.id, msgs);
+          await localforage.setItem(`${activeHouseId}_chat_${char.id}`, msgs);
         }
+      } catch {}
+      try {
+        const summary = await api<ChatSummary | null>(`/summary/${encodeURIComponent(char.id)}`);
+        if (summary) {
+          await localforage.setItem(`${activeHouseId}_summary_${char.id}`, summary);
+        }
+      } catch {}
     }
     if (progress) progress("Sinkronisasi Selesai.");
+  } catch (e) {
+    console.warn("syncFromCloud: server unavailable, working from cache", e);
+    if (progress) progress("Server tidak tersedia, menggunakan cache lokal.");
+  }
 };
 
 export const syncToCloud = async (progress?: (msg: string) => void) => {
-    checkHouse();
-    if (!firebaseEnabled) return;
-    
-    let batch = writeBatch(db);
-    let count = 0;
-    const commitBatch = async () => {
-        if (count > 0) {
-            await batch.commit();
-            batch = writeBatch(db);
-            count = 0;
-        }
-    };
-    const addBatch = async (op: (b: any) => void) => {
-        op(batch);
-        count++;
-        if (count >= 400) await commitBatch();
-    };
-
-    if (progress) progress("Membersihkan Data Lama di Cloud...");
-    
-    // Hard Wipe old Characters
-    const oldCharsSnap = await getDocs(collection(db, 'houses', activeHouseId!, 'characters'));
-    for (const d of oldCharsSnap.docs) {
-        await addBatch((b) => b.delete(d.ref));
-        // Hard wipe messages
-        const msgSnap = await getDocs(collection(db, 'houses', activeHouseId!, 'chats', d.id, 'messages'));
-        for (const m of msgSnap.docs) {
-            await addBatch((b) => b.delete(m.ref));
-        }
-        // Wipe summaries
-        await addBatch((b) => b.delete(doc(db, 'houses', activeHouseId!, 'summaries', d.id)));
-    }
-    await commitBatch();
-
+  checkHouse();
+  try {
     if (progress) progress("Menyimpan Pengaturan...");
-    const settings = await loadSettings();
-    await addBatch((b) => b.set(doc(db, 'houses', activeHouseId!, 'settings', 'main'), JSON.parse(JSON.stringify(settings))));
-    
-    if (progress) progress("Menyimpan Karakter...");
-    const characters = await loadCharacters();
-    for (const char of characters) {
-        const cleanChar = JSON.parse(JSON.stringify(char));
-        if (cleanChar.avatarUrl && cleanChar.avatarUrl.length > 300000 && cleanChar.avatarUrl.startsWith('data:image')) {
-            // Compress large images before hitting the 1MB limit
-            try {
-                cleanChar.avatarUrl = await compressImage(cleanChar.avatarUrl, 300, 300);
-            } catch(e) {
-                console.error("Failed to compress image", e);
-            }
-        }
-        let cleanCharStr = JSON.stringify(cleanChar);
-        if (cleanCharStr.length > 900000) {
-           cleanChar.avatarUrl = ""; // Force clear if still too large
-        }
-        await addBatch((b: any) => b.set(doc(db, 'houses', activeHouseId!, 'characters', char.id), cleanChar));
+    const settings = await localforage.getItem<AppSettings>(`${activeHouseId}_settings`);
+    if (settings) {
+      await api("/settings", { method: "PUT", body: JSON.stringify(settings) });
     }
-    
+
+    if (progress) progress("Menyimpan Karakter...");
+    const characters = (await localforage.getItem<Character[]>(`${activeHouseId}_characters`)) || [];
+    await api("/characters", { method: "PUT", body: JSON.stringify(characters) });
+
     let chatCount = 0;
     for (const char of characters) {
-        if (progress) progress(`Menyimpan Obrolan... (${++chatCount}/${characters.length})`);
-        
-        // Save summary
-        const summary = await loadChatSummary(char.id);
-        if (summary) {
-            await addBatch((b) => b.set(doc(db, 'houses', activeHouseId!, 'summaries', char.id), summary));
-        }
-        
-        // Save messages
-        const msgs = await loadChat(char.id);
-        for (const msg of msgs) {
-            const cleanMsg = JSON.parse(JSON.stringify(msg));
-            await addBatch((b) => b.set(doc(db, 'houses', activeHouseId!, 'chats', char.id, 'messages', msg.id), cleanMsg));
-        }
+      if (progress) progress(`Menyimpan Obrolan... (${++chatCount}/${characters.length})`);
+      const msgs = await localforage.getItem<Message[]>(`${activeHouseId}_chat_${char.id}`);
+      if (msgs && msgs.length > 0) {
+        await api(`/chat/${encodeURIComponent(char.id)}`, { method: "PUT", body: JSON.stringify(msgs) });
+      }
+      const summary = await localforage.getItem<ChatSummary>(`${activeHouseId}_summary_${char.id}`);
+      if (summary) {
+        await api(`/summary/${encodeURIComponent(char.id)}`, { method: "PUT", body: JSON.stringify(summary) });
+      }
     }
-    
-    await commitBatch();
     if (progress) progress("Sinkronisasi Selesai.");
+  } catch (e) {
+    console.warn("syncToCloud: server write failed", e);
+    if (progress) progress("Gagal sinkron ke server.");
+  }
 };
 
+// ── Full backup/restore ───────────────────────────────────────────────────
 
-// --- Full Backup/Restore ---
 export interface BackupData {
-    settings: AppSettings;
-    characters: Character[];
-    chats: Record<string, Message[]>;
+  settings: AppSettings;
+  characters: Character[];
+  chats: Record<string, Message[]>;
 }
 
 export const exportAllData = async (): Promise<string> => {
-    const settings = await loadSettings();
-    const characters = await loadCharacters();
-    const chats: Record<string, Message[]> = {};
-    
-    for (const char of characters) {
-        chats[char.id] = await loadChat(char.id);
-    }
-    
-    const backup: BackupData = { settings, characters, chats };
-    return JSON.stringify(backup, null, 2);
+  checkHouse();
+  try {
+    const data = await api<BackupData>("/export");
+    return JSON.stringify(data, null, 2);
+  } catch (e) {
+    console.warn("exportAllData: server unavailable, exporting from cache", e);
+  }
+  const settings = await localforage.getItem<AppSettings>(`${activeHouseId}_settings`);
+  const characters = (await localforage.getItem<Character[]>(`${activeHouseId}_characters`)) || [];
+  const chats: Record<string, Message[]> = {};
+  for (const char of characters) {
+    chats[char.id] = (await localforage.getItem<Message[]>(`${activeHouseId}_chat_${char.id}`)) || [];
+  }
+  return JSON.stringify({ settings, characters, chats } as BackupData, null, 2);
 };
 
 export const importAllData = async (json: string): Promise<void> => {
-    try {
-        const data: BackupData = JSON.parse(json);
-        
-        if (data.settings) await saveSettings(data.settings);
-        
-        if (data.characters && Array.isArray(data.characters)) {
-            await saveCharacters(data.characters);
-        }
-        
-        if (data.chats) {
-            for (const [charId, msgs] of Object.entries(data.chats)) {
-                await saveChat(charId, msgs);
-            }
-        }
-    } catch (e) {
-        throw new Error("Gagal membaca file backup. Format tidak valid.");
+  checkHouse();
+  try {
+    const data: BackupData = JSON.parse(json);
+
+    if (data.settings) {
+      await saveSettings(data.settings);
     }
+    if (data.characters && Array.isArray(data.characters)) {
+      await saveCharacters(data.characters);
+    }
+    if (data.chats) {
+      for (const [charId, msgs] of Object.entries(data.chats)) {
+        await saveChat(charId, msgs);
+      }
+    }
+
+    // Also push everything to server import endpoint
+    try {
+      await api("/import", { method: "POST", body: JSON.stringify(data) });
+    } catch (e) {
+      console.warn("importAllData: server import failed, local data saved", e);
+    }
+  } catch (e) {
+    throw new Error("Gagal membaca file backup. Format tidak valid.");
+  }
 };

@@ -1,0 +1,648 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>GeminiRP · Admin Monitor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  :root {
+    --bg: #06060a;
+    --card: rgba(12, 12, 20, 0.65);
+    --card-border: rgba(255,255,255,0.06);
+    --accent: #8b5cf6;
+    --accent2: #6366f1;
+    --accent3: #ec4899;
+    --accent-glow: rgba(139, 92, 246, 0.15);
+    --text: #e2e8f0;
+    --text2: #94a3b8;
+    --text3: #475569;
+    --radius: 20px;
+    --radius-sm: 14px;
+    --radius-xs: 10px;
+  }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    overflow-x: hidden;
+    min-height: 100vh;
+    line-height: 1.6;
+  }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width: 5px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: #1e1e30; border-radius: 99px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--accent); }
+
+  /* Glass Card */
+  .card {
+    background: var(--card);
+    backdrop-filter: blur(40px) saturate(180%);
+    -webkit-backdrop-filter: blur(40px) saturate(180%);
+    border: 1px solid var(--card-border);
+    border-radius: var(--radius);
+  }
+
+  /* Glow effects */
+  .glow { box-shadow: 0 0 0 1px rgba(139,92,246,0.2), 0 8px 40px -12px rgba(139,92,246,0.25); }
+  .glow-hover { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+  .glow-hover:hover {
+    box-shadow: 0 0 0 1px rgba(139,92,246,0.3), 0 12px 40px -8px rgba(139,92,246,0.2);
+    border-color: rgba(139,92,246,0.25);
+    transform: translateY(-2px);
+  }
+  .glow-hover:active { transform: scale(0.98); }
+
+  /* Gradient text */
+  .grad-text { background: linear-gradient(135deg, #c084fc, #818cf8, #f472b6); -webkit-background-clip: text; -webkit-text-fill-color: transparent; background-clip: text; }
+
+  /* Animations */
+  .fade-in { animation: fadeIn 0.45s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+  @keyframes fadeIn { from { opacity:0; transform:translateY(14px); } to { opacity:1; transform:none; } }
+
+  .slide-up { animation: slideUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+  @keyframes slideUp { from { opacity:0; transform:translateY(20px); } to { opacity:1; transform:none; } }
+
+  .stagger-1 { animation-delay: 0.05s; opacity: 0; }
+  .stagger-2 { animation-delay: 0.1s; opacity: 0; }
+  .stagger-3 { animation-delay: 0.15s; opacity: 0; }
+
+  /* Skeleton loading */
+  .skel {
+    background: linear-gradient(90deg, #0d0d18 25%, #191930 50%, #0d0d18 75%);
+    background-size: 200% 100%;
+    animation: shimmer 1.4s ease infinite;
+    border-radius: var(--radius-sm);
+  }
+  @keyframes shimmer { 0%{background-position:200% 0} 100%{background-position:-200% 0} }
+
+  /* Clamp */
+  .clamp2 { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .clamp3 { display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+
+  /* Inputs */
+  input[type="text"], input[type="password"] {
+    font-family: inherit;
+    outline: none;
+    border: 1px solid rgba(255,255,255,0.08);
+    background: rgba(0,0,0,0.4);
+    color: white;
+    transition: all 0.25s;
+  }
+  input:focus {
+    border-color: rgba(139,92,246,0.5);
+    box-shadow: 0 0 0 3px rgba(139,92,246,0.08);
+  }
+
+  /* Button base */
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+    font-family: inherit; font-weight: 600; cursor: pointer; border: none;
+    transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  .btn:active { transform: scale(0.97); }
+
+  .btn-primary {
+    background: linear-gradient(135deg, var(--accent2), var(--accent));
+    color: white; border-radius: var(--radius);
+    box-shadow: 0 4px 20px -4px rgba(139,92,246,0.35);
+  }
+  .btn-primary:hover { filter: brightness(1.15); box-shadow: 0 8px 30px -4px rgba(139,92,246,0.4); }
+
+  .btn-ghost {
+    background: rgba(255,255,255,0.03); color: var(--text2);
+    border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-xs);
+  }
+  .btn-ghost:hover { background: rgba(255,255,255,0.08); color: white; }
+
+  /* Tabs */
+  .tab { padding: 10px 0; border-radius: var(--radius-xs); font-size: 12px; font-weight: 700; letter-spacing: 0.5px; cursor: pointer; text-transform: uppercase; flex: 1; text-align: center; transition: all 0.25s; border: none; }
+  .tab-active { background: linear-gradient(135deg, var(--accent2), var(--accent)); color: white; box-shadow: 0 4px 16px -4px rgba(139,92,246,0.3); }
+  .tab-idle { background: transparent; color: var(--text3); }
+  .tab-idle:hover { color: var(--text2); background: rgba(255,255,255,0.04); }
+
+  /* Accordion */
+  .accord-chevron { transition: transform 0.25s ease; }
+  .accord-open .accord-chevron { transform: rotate(180deg); }
+
+  /* Badge */
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    font-size: 9px; font-weight: 700; letter-spacing: 0.5px; text-transform: uppercase;
+    padding: 2px 8px; border-radius: 6px;
+  }
+
+  /* Ambient light */
+  .ambient {
+    position: fixed; inset: 0; pointer-events: none; z-index: -1; overflow: hidden;
+  }
+  .ambient::before {
+    content: ''; position: absolute;
+    top: -30%; left: 0; width: 800px; height: 800px;
+    background: radial-gradient(circle, rgba(139,92,246,0.08) 0%, transparent 70%);
+    border-radius: 50%;
+  }
+  .ambient::after {
+    content: ''; position: absolute;
+    bottom: -20%; right: -5%; width: 700px; height: 700px;
+    background: radial-gradient(circle, rgba(236,72,153,0.06) 0%, transparent 70%);
+    border-radius: 50%;
+  }
+
+  /* Layout helpers */
+  .container { max-width: 900px; margin: 0 auto; padding: 0 16px; }
+  .flex-center { display: flex; align-items: center; }
+  .gap-2 { gap: 8px; } .gap-3 { gap: 12px; } .gap-4 { gap: 16px; }
+  .truncate { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+
+  /* Empty state */
+  .empty { text-align: center; padding: 60px 20px; }
+  .empty i { font-size: 40px; color: var(--text3); margin-bottom: 16px; display: block; }
+  .empty h3 { font-size: 15px; font-weight: 700; color: var(--text2); }
+  .empty p { font-size: 12px; color: var(--text3); margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="ambient"></div>
+
+<!-- ═══════════════════ LOGIN GATE ═══════════════════ -->
+<div id="gate" style="min-height:100vh; display:flex; align-items:center; justify-content:center; padding:16px;">
+  <div class="card fade-in" style="max-width:420px; width:100%; padding:40px 32px; position:relative; overflow:hidden;">
+    <!-- Top accent bar -->
+    <div style="position:absolute; top:0; left:0; right:0; height:3px; background:linear-gradient(90deg, var(--accent2), var(--accent), var(--accent3));"></div>
+
+    <div style="text-align:center; margin-bottom:32px;">
+      <div style="width:72px; height:72px; border-radius:18px; background:linear-gradient(135deg, var(--accent2), var(--accent), var(--accent3)); margin:0 auto 20px; display:flex; align-items:center; justify-content:center; box-shadow:0 8px 32px -8px rgba(139,92,246,0.4);">
+        <i class="fas fa-shield-halved" style="font-size:28px; color:white;"></i>
+      </div>
+      <h1 style="font-size:26px; font-weight:800; color:white; letter-spacing:-0.5px;">Admin Monitor</h1>
+      <p style="font-size:12px; color:var(--text3); margin-top:8px; max-width:280px; margin-left:auto; margin-right:auto;">Autentikasi diperlukan untuk mengakses panel monitoring GeminiRP Storage.</p>
+    </div>
+
+    <div id="gateErr" style="display:none; background:rgba(239,68,68,0.08); border:1px solid rgba(239,68,68,0.2); color:#f87171; font-size:12px; padding:12px 16px; border-radius:var(--radius-sm); margin-bottom:16px;"></div>
+
+    <div style="display:flex; flex-direction:column; gap:12px;">
+      <div style="position:relative;">
+        <i class="fas fa-key" style="position:absolute; left:16px; top:50%; transform:translateY(-50%); color:var(--text3); font-size:13px;"></i>
+        <input id="tokenInput" type="password" placeholder="Masukkan admin token" autocomplete="off"
+          style="width:100%; padding:14px 16px 14px 44px; border-radius:var(--radius-sm); font-size:13px; font-family:'JetBrains Mono',monospace;" />
+      </div>
+
+      <button id="gateBtn" class="btn btn-primary" style="width:100%; padding:14px; font-size:14px; border-radius:var(--radius-sm);">
+        <span>Masuk Dashboard</span><i class="fas fa-arrow-right" style="font-size:12px;"></i>
+      </button>
+
+      <div class="flex-center" style="margin:8px 0;">
+        <div style="flex:1; height:1px; background:rgba(255,255,255,0.06);"></div>
+        <span style="padding:0 12px; font-size:9px; color:var(--text3); text-transform:uppercase; letter-spacing:2px; font-weight:700;">atau</span>
+        <div style="flex:1; height:1px; background:rgba(255,255,255,0.06);"></div>
+      </div>
+
+      <button id="pasteBtn" class="btn btn-ghost" style="width:100%; padding:12px; font-size:12px; border-radius:var(--radius-sm);">
+        <i class="fas fa-paste"></i><span>Tempel dari clipboard</span>
+      </button>
+    </div>
+    <p style="font-size:10px; color:var(--text3); text-align:center; margin-top:24px;">Token disimpan secara lokal di browser Anda.</p>
+  </div>
+</div>
+
+<!-- ═══════════════════ DASHBOARD ═══════════════════ -->
+<div id="app" style="display:none; min-height:100vh; padding-bottom:40px;">
+  <!-- Navbar -->
+  <header id="navbar" class="card" style="position:sticky; top:12px; z-index:50; margin:12px 16px 0; padding:14px 20px; display:flex; align-items:center; gap:14px; box-shadow:0 12px 40px rgba(0,0,0,0.4);">
+    <button id="backBtn" class="btn btn-ghost" style="display:none; width:38px; height:38px; padding:0; flex-shrink:0;">
+      <i class="fas fa-chevron-left" style="font-size:13px;"></i>
+    </button>
+
+    <div style="width:38px; height:38px; border-radius:12px; background:linear-gradient(135deg, var(--accent2), var(--accent)); display:flex; align-items:center; justify-content:center; flex-shrink:0; box-shadow:0 4px 16px -4px rgba(139,92,246,0.3);">
+      <i class="fas fa-shield-halved" style="color:white; font-size:15px;"></i>
+    </div>
+
+    <div style="flex:1; min-width:0;">
+      <h1 id="barTitle" style="font-size:16px; font-weight:800; color:white; letter-spacing:-0.3px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">GeminiRP Admin</h1>
+      <p id="barSub" style="font-size:11px; color:var(--text3); margin-top:1px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">Memuat data…</p>
+    </div>
+
+    <div class="flex-center gap-2">
+      <button id="refreshBtn" class="btn btn-ghost" title="Segarkan" style="width:38px; height:38px; padding:0;">
+        <i class="fas fa-arrows-rotate" style="font-size:13px;"></i>
+      </button>
+      <button id="logoutBtn" class="btn btn-ghost" title="Keluar" style="width:38px; height:38px; padding:0; color:#f87171; border-color:rgba(239,68,68,0.15);">
+        <i class="fas fa-power-off" style="font-size:13px;"></i>
+      </button>
+    </div>
+  </header>
+
+  <main id="main" class="container" style="margin-top:24px;"></main>
+</div>
+
+<script>
+const LS_KEY = "grh_admin_token";
+const INJECTED = "__ADMIN_TOKEN_INJECT__";
+let TOKEN = INJECTED || localStorage.getItem(LS_KEY) || "";
+if(INJECTED) try{ localStorage.setItem(LS_KEY, INJECTED); }catch(e){}
+
+let stack = [];
+let cacheChars = {};
+let allHouses = [];
+let keySearch = "";
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s==null?"":s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+// Escape regex special chars for safe highlighting
+function escRegex(s){ return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
+
+async function api(path){
+  const r = await fetch(path, { headers:{"X-Admin-Token":TOKEN} });
+  if(r.status===401) throw new Error("UNAUTH");
+  if(!r.ok) throw new Error("HTTP "+r.status);
+  return r.json();
+}
+
+function showGate(msg){
+  $("app").style.display="none";
+  $("gate").style.display="flex";
+  if(msg){ const e=$("gateErr"); e.textContent=msg; e.style.display="block"; }
+}
+function showApp(){
+  $("gate").style.display="none";
+  $("app").style.display="block";
+}
+
+function avatar(c, size){
+  const sz = size||"100%";
+  if(c.avatarUrl && c.avatarUrl.length>5)
+    return `<div style="width:${sz};aspect-ratio:1;border-radius:var(--radius-sm);background:url('${esc(c.avatarUrl)}') center/cover;border:1px solid rgba(255,255,255,0.06);position:relative;overflow:hidden;">
+      <div style="position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,0.5),transparent 60%);"></div>
+    </div>`;
+  const ch = esc((c.name||"?")[0].toUpperCase());
+  return `<div style="width:${sz};aspect-ratio:1;border-radius:var(--radius-sm);background:linear-gradient(135deg,rgba(99,102,241,0.3),rgba(139,92,246,0.15));border:1px solid rgba(255,255,255,0.1);display:flex;align-items:center;justify-content:center;">
+    <span style="font-size:${sz==="100%"?"2.5em":"1.8em"};font-weight:900;color:rgba(196,181,253,0.8);">${ch}</span>
+  </div>`;
+}
+
+function highlight(text, query){
+  if(!query) return text;
+  const safe = escRegex(query);
+  return text.replace(new RegExp(`(${safe})`,"gi"), '<mark style="background:rgba(250,204,21,0.25);color:white;border-radius:3px;padding:0 2px;">$1</mark>');
+}
+
+function skeleton(n, h){
+  return Array(n).fill(0).map(()=>`<div class="skel" style="height:${h}px;width:100%;margin-bottom:12px;"></div>`).join("");
+}
+
+function curView(){ return stack[stack.length-1]; }
+
+function updateBar(){
+  const v = curView();
+  $("backBtn").style.display = stack.length>1 ? "flex" : "none";
+  if(!v || v.level==="houses"){
+    $("barTitle").textContent="GeminiRP Admin";
+  } else if(v.level==="chars"){
+    $("barTitle").textContent=v.house;
+    $("barSub").textContent="Karakter terdaftar di kunci ini";
+  } else if(v.level==="detail"){
+    $("barTitle").textContent=v.charName||"Karakter";
+    $("barSub").textContent="Kunci: "+v.house;
+  }
+}
+
+async function render(){
+  updateBar();
+  const v=curView(), m=$("main");
+  if(v.level==="houses") return renderHouses(m);
+  if(v.level==="chars") return renderChars(m,v.house);
+  if(v.level==="detail") return renderDetail(m,v.house,v.char,v.charName);
+}
+
+// ═══════════ HOUSES ═══════════
+async function renderHouses(main){
+  main.innerHTML = `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px;">${skeleton(3,88)}</div>${skeleton(4,72)}`;
+  try{
+    allHouses = await api("/api/admin/houses");
+    drawHouses(main);
+  }catch(e){
+    main.innerHTML = `<div class="card empty fade-in"><i class="fas fa-triangle-exclamation" style="color:#f87171;"></i><h3>Gagal terhubung</h3><p>${esc(e.message)}</p><button class="btn btn-primary" onclick="render()" style="margin-top:16px;padding:10px 24px;font-size:13px;border-radius:var(--radius-xs);">Coba Lagi</button></div>`;
+  }
+}
+
+function drawHouses(main){
+  const q = keySearch.toLowerCase().trim();
+  const list = allHouses.filter(h=>h.key.toLowerCase().includes(q));
+  const totC = allHouses.reduce((a,h)=>a+h.characters,0);
+  const totM = allHouses.reduce((a,h)=>a+h.chats,0);
+  $("barSub").textContent=`${allHouses.length} kunci · ${totC} karakter · ${totM} chat`;
+
+  let html = `
+  <!-- Stats -->
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:20px;" class="slide-up">
+    ${[
+      {icon:"fa-key",color:"#a855f7",label:"Kunci",val:allHouses.length},
+      {icon:"fa-users",color:"#6366f1",label:"Karakter",val:totC},
+      {icon:"fa-comments",color:"#ec4899",label:"Chat",val:totM}
+    ].map((s,i)=>`
+      <div class="card glow stagger-${i+1} slide-up" style="padding:20px;display:flex;align-items:center;gap:14px;position:relative;overflow:hidden;">
+        <div style="position:absolute;top:-16px;right:-16px;width:64px;height:64px;background:${s.color}10;border-radius:50%;filter:blur(12px);"></div>
+        <div style="width:44px;height:44px;border-radius:12px;background:${s.color}12;border:1px solid ${s.color}25;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <i class="fas ${s.icon}" style="color:${s.color};font-size:16px;"></i>
+        </div>
+        <div>
+          <div style="font-size:24px;font-weight:900;color:white;line-height:1;">${s.val}</div>
+          <div style="font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:1.5px;font-weight:700;margin-top:4px;">${s.label}</div>
+        </div>
+      </div>
+    `).join("")}
+  </div>
+
+  <!-- Search -->
+  <div style="position:relative;margin-bottom:16px;" class="slide-up stagger-3">
+    <i class="fas fa-magnifying-glass" style="position:absolute;left:16px;top:50%;transform:translateY(-50%);color:var(--text3);font-size:13px;"></i>
+    <input id="keySearch" type="text" placeholder="Cari kunci rumah…" value="${esc(keySearch)}"
+      style="width:100%;padding:13px 40px 13px 44px;border-radius:var(--radius-sm);font-size:13px;" />
+    ${keySearch ? '<button id="clearKeySearch" style="position:absolute;right:14px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text3);cursor:pointer;font-size:14px;padding:4px;"><i class="fas fa-xmark"></i></button>':''}
+  </div>`;
+
+  if(!list.length){
+    html += `<div class="card empty fade-in"><i class="fas fa-search"></i><h3>${q?'Tidak ada hasil':'Belum ada data'}</h3><p>${q?'Kunci "'+esc(q)+'" tidak ditemukan.':'Belum ada pengguna yang menyimpan data.'}</p></div>`;
+  } else {
+    html += `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px;" class="slide-up">`;
+    list.forEach(h=>{
+      const name = highlight(esc(h.key), q);
+      html += `
+      <button data-house="${esc(h.key)}" class="house-btn card glow-hover" style="text-align:left;padding:18px;display:flex;align-items:center;gap:14px;cursor:pointer;width:100%;">
+        <div style="width:46px;height:46px;border-radius:12px;background:linear-gradient(135deg,rgba(139,92,246,0.12),rgba(99,102,241,0.08));border:1px solid rgba(139,92,246,0.15);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+          <i class="fas fa-door-open" style="color:var(--accent);font-size:16px;"></i>
+        </div>
+        <div style="flex:1;min-width:0;">
+          <div class="mono truncate" style="font-size:13px;font-weight:600;color:white;">${name}</div>
+          <div class="flex-center" style="gap:12px;margin-top:6px;font-size:11px;color:var(--text3);flex-wrap:wrap;">
+            <span><i class="fas fa-user" style="margin-right:4px;font-size:9px;"></i>${h.characters}</span>
+            <span><i class="fas fa-message" style="margin-right:4px;font-size:9px;"></i>${h.chats}</span>
+            ${h.hasSettings?'<span class="badge" style="background:rgba(99,102,241,0.1);color:#818cf8;border:1px solid rgba(99,102,241,0.2);"><i class="fas fa-gear" style="font-size:7px;"></i>CONFIG</span>':''}
+          </div>
+        </div>
+        <i class="fas fa-chevron-right" style="color:var(--text3);font-size:11px;flex-shrink:0;"></i>
+      </button>`;
+    });
+    html += `</div>`;
+  }
+
+  main.innerHTML = html;
+
+  main.querySelectorAll(".house-btn").forEach(b=>{
+    b.onclick=()=>{stack.push({level:"chars",house:b.dataset.house});render();};
+  });
+
+  const si = $("keySearch");
+  if(si){
+    si.addEventListener("input", e=>{ keySearch=e.target.value; drawHouses(main); });
+    si.focus(); si.setSelectionRange(si.value.length, si.value.length);
+  }
+  const cb = $("clearKeySearch");
+  if(cb) cb.onclick=()=>{ keySearch=""; drawHouses(main); };
+}
+
+// ═══════════ CHARACTERS ═══════════
+async function renderChars(main, house){
+  main.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;">${skeleton(6,220)}</div>`;
+  try{
+    const chars = await api(`/api/admin/houses/${encodeURIComponent(house)}/characters`);
+    cacheChars[house] = chars;
+    if(!chars.length){ main.innerHTML=`<div class="card empty fade-in"><i class="fas fa-ghost"></i><h3>Tidak ada karakter</h3><p>Kunci ini kosong.</p></div>`; return; }
+
+    main.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px;" class="slide-up">`+chars.map(c=>{
+      const n=c._messageCount||0, lb=(c.lorebook&&c.lorebook.length)||0;
+      return `
+      <button data-char="${esc(c.id)}" class="char-btn card glow-hover" style="text-align:left;padding:12px;cursor:pointer;display:flex;flex-direction:column;">
+        <div style="position:relative;margin-bottom:10px;">
+          ${avatar(c)}
+          ${n>0?`<div style="position:absolute;bottom:6px;right:6px;background:rgba(0,0,0,0.75);backdrop-filter:blur(8px);padding:2px 8px;border-radius:8px;border:1px solid rgba(255,255,255,0.1);font-size:10px;color:white;display:flex;align-items:center;gap:4px;"><i class="fas fa-message" style="color:var(--accent);font-size:8px;"></i>${n}</div>`:''}
+        </div>
+        <div class="truncate" style="font-size:13px;font-weight:700;color:white;">${esc(c.name)}</div>
+        <div class="clamp2" style="font-size:11px;color:var(--text3);margin-top:4px;flex:1;line-height:1.5;">${esc(c.description||"")}</div>
+        <div class="flex-center" style="margin-top:10px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.05);gap:6px;">
+          <span class="mono truncate" style="font-size:9px;color:var(--text3);"><i class="fas fa-fingerprint" style="margin-right:3px;"></i>${esc(c.id)}</span>
+          ${lb>0?`<span class="badge" style="margin-left:auto;background:rgba(245,158,11,0.1);color:#fbbf24;border:1px solid rgba(245,158,11,0.2);flex-shrink:0;"><i class="fas fa-book" style="font-size:7px;"></i>${lb}</span>`:''}
+        </div>
+      </button>`;
+    }).join("")+`</div>`;
+
+    main.querySelectorAll(".char-btn").forEach(b=>{
+      b.onclick=()=>{
+        const c=chars.find(x=>x.id===b.dataset.char);
+        stack.push({level:"detail",house,char:b.dataset.char,charName:c?c.name:b.dataset.char});
+        render();
+      };
+    });
+  }catch(e){
+    main.innerHTML=`<div class="card empty fade-in"><i class="fas fa-circle-exclamation" style="color:#f87171;"></i><h3>Gagal Memuat</h3><p>${esc(e.message)}</p><button class="btn btn-primary" onclick="render()" style="margin-top:16px;padding:10px 24px;font-size:13px;border-radius:var(--radius-xs);">Ulangi</button></div>`;
+  }
+}
+
+// ═══════════ DETAIL ═══════════
+async function renderDetail(main, house, charId, charName){
+  const c = (cacheChars[house]||[]).find(x=>x.id===charId)||{id:charId,name:charName};
+
+  main.innerHTML = `<div class="slide-up">
+    <!-- Banner -->
+    <div class="card" style="padding:24px;display:flex;gap:20px;margin-bottom:16px;position:relative;overflow:hidden;flex-wrap:wrap;">
+      <div style="position:absolute;inset:0;background:linear-gradient(135deg,rgba(99,102,241,0.04),transparent);pointer-events:none;"></div>
+      <div style="width:96px;height:96px;flex-shrink:0;">${avatar(c,"96px")}</div>
+      <div style="flex:1;min-width:180px;display:flex;flex-direction:column;justify-content:center;">
+        <div class="flex-center" style="gap:8px;flex-wrap:wrap;">
+          <h2 style="font-size:20px;font-weight:800;color:white;letter-spacing:-0.3px;" class="truncate">${esc(c.name)}</h2>
+          <span class="mono badge" style="background:rgba(255,255,255,0.04);color:var(--text3);border:1px solid rgba(255,255,255,0.08);">ID:${esc(c.id)}</span>
+        </div>
+        <p class="clamp3" style="font-size:12px;color:var(--text3);margin-top:8px;line-height:1.6;">${esc(c.description||"Tanpa deskripsi")}</p>
+      </div>
+    </div>
+
+    <!-- Tabs -->
+    <div class="card" style="padding:5px;display:flex;gap:4px;margin-bottom:16px;position:sticky;top:76px;z-index:30;">
+      <button data-tab="chat" class="tab tab-active"><i class="fas fa-message" style="font-size:10px;margin-right:4px;"></i>OBROLAN</button>
+      <button data-tab="lore" class="tab tab-idle"><i class="fas fa-book-open" style="font-size:10px;margin-right:4px;"></i>LOREBOOK</button>
+      <button data-tab="info" class="tab tab-idle"><i class="fas fa-info-circle" style="font-size:10px;margin-right:4px;"></i>METADATA</button>
+    </div>
+
+    <div id="tabBody"></div>
+  </div>`;
+
+  const tabs = main.querySelectorAll(".tab");
+  const setTab = name => tabs.forEach(t=>{
+    t.className = "tab " + (t.dataset.tab===name?"tab-active":"tab-idle");
+  });
+
+  const body = $("tabBody");
+  let msgs=[], chatQ="";
+
+  // ─── Chat Tab ───
+  async function loadChat(){
+    body.innerHTML = skeleton(4,60);
+    try{ msgs = await api(`/api/admin/houses/${encodeURIComponent(house)}/chat/${encodeURIComponent(charId)}`); drawChat(); }
+    catch(e){ body.innerHTML=`<div class="card empty"><i class="fas fa-circle-exclamation" style="color:#f87171;"></i><p style="font-size:12px;">Gagal: ${esc(e.message)}</p></div>`; }
+  }
+
+  function drawChat(){
+    const q = chatQ.toLowerCase().trim();
+    const fl = msgs.filter(m=>m.content.toLowerCase().includes(q));
+    let h = `
+    <div class="card" style="padding:12px;margin-bottom:14px;display:flex;align-items:center;gap:10px;">
+      <div style="flex:1;position:relative;">
+        <i class="fas fa-search" style="position:absolute;left:12px;top:50%;transform:translateY(-50%);color:var(--text3);font-size:11px;"></i>
+        <input id="chatSearch" type="text" placeholder="Cari pesan…" value="${esc(chatQ)}"
+          style="width:100%;padding:9px 32px 9px 34px;border-radius:var(--radius-xs);font-size:12px;" />
+        ${chatQ?'<button id="clearChat" style="position:absolute;right:10px;top:50%;transform:translateY(-50%);background:none;border:none;color:var(--text3);cursor:pointer;padding:2px;"><i class="fas fa-xmark" style="font-size:12px;"></i></button>':''}
+      </div>
+      <div style="font-size:10px;color:var(--text3);font-weight:700;background:rgba(255,255,255,0.03);padding:9px 14px;border-radius:var(--radius-xs);border:1px solid rgba(255,255,255,0.06);white-space:nowrap;">
+        <span style="color:white;">${fl.length}</span>/${msgs.length}
+      </div>
+    </div>`;
+
+    if(!fl.length){
+      h += `<div class="card empty"><i class="fas fa-comment-slash"></i><p style="font-size:12px;">${q?'Tidak ada pesan cocok.':'Belum ada percakapan.'}</p></div>`;
+    } else {
+      h += `<div style="display:flex;flex-direction:column;gap:12px;">`;
+      fl.forEach(m=>{
+        const u = m.role==="user";
+        const when = m.timestamp ? new Date(m.timestamp).toLocaleString("id-ID",{dateStyle:"medium",timeStyle:"short"}) : "";
+        const br = (m.candidates&&m.candidates.length>1) ? ` · ${m.candidates.length} varian` : "";
+        let txt = esc(m.content);
+        if(q) txt = highlight(txt, q);
+
+        h += `
+        <div style="display:flex;${u?'justify-content:flex-end':'justify-content:flex-start'};">
+          <div style="max-width:85%;padding:14px 16px;border-radius:${u?'var(--radius) var(--radius-xs) var(--radius) var(--radius)':'var(--radius-xs) var(--radius) var(--radius) var(--radius)'};${u?'background:rgba(139,92,246,0.08);border:1px solid rgba(139,92,246,0.15)':'background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06)'};">
+            <div style="font-size:9px;text-transform:uppercase;letter-spacing:1px;font-weight:700;color:${u?'#c084fc':'#818cf8'};margin-bottom:6px;display:flex;align-items:center;gap:6px;">
+              <i class="fas ${u?'fa-user':'fa-robot'}" style="font-size:8px;"></i>${u?'PEMAIN':'BOT'}
+              ${when?`<span style="color:var(--text3);font-weight:400;text-transform:none;letter-spacing:0;">· ${esc(when)}${br}</span>`:''}
+            </div>
+            <div style="font-size:12px;color:var(--text);white-space:pre-wrap;line-height:1.65;font-weight:300;">${txt}</div>
+          </div>
+        </div>`;
+      });
+      h += `</div>`;
+    }
+
+    body.innerHTML = h;
+
+    const si=$("chatSearch");
+    if(si){
+      si.addEventListener("input",e=>{ chatQ=e.target.value; drawChat(); $("chatSearch").focus(); const el=$("chatSearch"); el.setSelectionRange(el.value.length,el.value.length); });
+    }
+    const cc=$("clearChat");
+    if(cc) cc.onclick=()=>{ chatQ=""; drawChat(); };
+  }
+
+  // ─── Lore Tab ───
+  function drawLore(){
+    const lore = c.lorebook||[];
+    if(!lore.length){ body.innerHTML=`<div class="card empty"><i class="fas fa-book"></i><h3>Lorebook kosong</h3><p>Karakter ini tidak memiliki entri lorebook.</p></div>`; return; }
+
+    body.innerHTML = `<div style="display:flex;flex-direction:column;gap:8px;">`+lore.map((e,i)=>{
+      const keys = (e.keys&&e.keys.length) ? e.keys.map(k=>`<span class="badge" style="background:rgba(245,158,11,0.08);color:#fbbf24;border:1px solid rgba(245,158,11,0.2);">${esc(k)}</span>`).join(" ")
+        : '<span style="font-size:10px;color:var(--text3);font-style:italic;">tanpa keyword</span>';
+      return `
+      <div class="card" style="overflow:hidden;">
+        <button class="accord-trigger" style="width:100%;text-align:left;padding:14px 18px;display:flex;align-items:center;gap:10px;background:none;border:none;color:var(--text);cursor:pointer;font-family:inherit;"
+          onclick="const p=this.parentElement,b=p.querySelector('.accord-body');b.style.display=b.style.display==='none'?'block':'none';p.classList.toggle('accord-open');">
+          <span style="width:24px;height:24px;border-radius:6px;background:rgba(245,158,11,0.08);border:1px solid rgba(245,158,11,0.15);display:flex;align-items:center;justify-content:center;flex-shrink:0;font-size:10px;font-weight:800;color:#fbbf24;">${i+1}</span>
+          <div style="flex:1;display:flex;flex-wrap:wrap;gap:4px;align-items:center;">${keys}
+            ${e.alwaysOn?'<span class="badge" style="background:rgba(16,185,129,0.08);color:#34d399;border:1px solid rgba(16,185,129,0.2);">ALWAYS</span>':''}
+            ${e.enabled===false?'<span class="badge" style="background:rgba(239,68,68,0.08);color:#f87171;border:1px solid rgba(239,68,68,0.2);">OFF</span>':''}
+          </div>
+          <i class="fas fa-chevron-down accord-chevron" style="color:var(--text3);font-size:11px;flex-shrink:0;"></i>
+        </button>
+        <div class="accord-body" style="display:none;padding:0 18px 16px;border-top:1px solid rgba(255,255,255,0.04);">
+          <div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.65;padding-top:14px;font-weight:300;">${esc(e.entry||"")}</div>
+        </div>
+      </div>`;
+    }).join("")+`</div>`;
+  }
+
+  // ─── Info Tab ───
+  function drawInfo(){
+    const fields = [
+      ["Nama","fa-id-badge",c.name],
+      ["ID Database","fa-database",c.id],
+      ["Skenario","fa-masks-theater",c.scenario],
+      ["Pesan Pertama","fa-comment-dots",c.firstMessage],
+      ["Kepribadian","fa-heart",c.personality],
+      ["Deskripsi","fa-file-lines",c.description],
+    ];
+    body.innerHTML = `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));gap:12px;">`+fields.map(([label,icon,val])=>`
+      <div class="card" style="padding:18px;">
+        <div class="flex-center" style="gap:6px;margin-bottom:8px;">
+          <i class="fas ${icon}" style="font-size:11px;color:var(--accent);"></i>
+          <span style="font-size:10px;text-transform:uppercase;letter-spacing:1px;font-weight:800;color:var(--accent);">${esc(label)}</span>
+        </div>
+        <div style="font-size:12px;color:var(--text2);white-space:pre-wrap;line-height:1.65;font-weight:300;max-height:200px;overflow-y:auto;">${val?esc(val):'<span style="color:var(--text3);font-style:italic;">kosong</span>'}</div>
+      </div>
+    `).join("")+`</div>`;
+  }
+
+  tabs.forEach(t=>t.onclick=()=>{
+    setTab(t.dataset.tab);
+    if(t.dataset.tab==="chat") loadChat();
+    else if(t.dataset.tab==="lore") drawLore();
+    else drawInfo();
+  });
+  loadChat();
+}
+
+// ═══════════ NAV ═══════════
+$("backBtn").onclick=()=>{ if(stack.length>1){ stack.pop(); if(stack.length===1) keySearch=""; render(); }};
+$("refreshBtn").onclick=()=>render();
+$("logoutBtn").onclick=()=>{ localStorage.removeItem(LS_KEY); TOKEN=""; stack=[]; keySearch=""; showGate(); };
+
+async function boot(){
+  try{ stack=[{level:"houses"}]; showApp(); await render(); }
+  catch(e){
+    if(String(e.message).includes("UNAUTH")){ localStorage.removeItem(LS_KEY); TOKEN=""; showGate("Token tidak valid atau kedaluwarsa."); }
+    else showGate("Gagal memuat: "+e.message);
+  }
+}
+
+$("gateBtn").onclick=()=>{
+  const t=$("tokenInput").value.trim();
+  if(!t){ const e=$("gateErr"); e.textContent="Token tidak boleh kosong."; e.style.display="block"; return; }
+  TOKEN=t; localStorage.setItem(LS_KEY,t); $("gateErr").style.display="none"; boot();
+};
+$("tokenInput").addEventListener("keydown",e=>{ if(e.key==="Enter") $("gateBtn").click(); });
+
+$("pasteBtn").onclick=async()=>{
+  const e=$("gateErr");
+  try{
+    const t=(await navigator.clipboard.readText()||"").trim();
+    if(!t){ e.textContent="Clipboard kosong."; e.style.display="block"; return; }
+    $("tokenInput").value=t; e.style.display="none"; $("gateBtn").click();
+  }catch(err){ e.textContent="Browser menolak akses clipboard. Tempel manual."; e.style.display="block"; }
+};
+
+// Magic-link: /admin?token=XXX
+function tokenFromUrl(){
+  try{
+    const q=new URLSearchParams(location.search).get("token");
+    if(q) return q.trim();
+    const h=location.hash.match(/token=([^&]+)/);
+    if(h) return decodeURIComponent(h[1]).trim();
+  }catch(e){}
+  return "";
+}
+const urlTok=tokenFromUrl();
+if(urlTok){ TOKEN=urlTok; localStorage.setItem(LS_KEY,urlTok); try{history.replaceState(null,"",location.pathname);}catch(e){} }
+
+if(TOKEN) boot(); else showGate();
+</script>
+</body>
+</html>
